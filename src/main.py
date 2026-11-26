@@ -1,10 +1,10 @@
 """
-跨境履约参谋 - 主入口
-一条 /api/decide 串起全链: 解析 -> 四路 agent -> 成本引擎 -> 决策卡
+主入口：一句话进来, 一张决策卡出去。
 
-运行方式:
-  CLI(零依赖):  python src/main.py "1000件蓝牙耳机 货值5万美元 200kg 发美国"
-  API(可选):    pip install fastapi uvicorn && uvicorn src.main:app --reload
+怎么跑：
+  不想装东西：python src/main.py "1000件蓝牙耳机 货值5万美元 200kg 发美国"
+  想开网页版：先 pip install -r requirements.txt
+             再 uvicorn src.main:app --reload
 """
 import sys
 import os
