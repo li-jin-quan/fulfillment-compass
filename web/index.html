@@ -1,0 +1,99 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>履约罗盘 · 跨境履约参谋</title>
+<style>
+  :root { --ink:#1a1a1a; --sub:#666; --line:#e5e5e5; --accent:#2b6cb0; --warn:#c05621; }
+  * { box-sizing:border-box; }
+  body { font-family:-apple-system,"PingFang SC","Microsoft YaHei",sans-serif;
+         max-width:860px; margin:0 auto; padding:32px 20px; color:var(--ink); background:#fafafa; }
+  h1 { font-size:24px; margin:0 0 4px; }
+  .sub { color:var(--sub); font-size:14px; margin-bottom:24px; }
+  textarea { width:100%; height:88px; padding:14px; font-size:15px; border:1px solid var(--line);
+             border-radius:10px; resize:vertical; background:#fff; }
+  button { margin-top:12px; padding:11px 26px; font-size:15px; color:#fff; background:var(--accent);
+           border:0; border-radius:8px; cursor:pointer; }
+  button:hover { opacity:.9; }
+  .examples { margin-top:10px; font-size:13px; color:var(--sub); }
+  .examples a { cursor:pointer; color:var(--accent); margin-right:12px; }
+  #card { margin-top:28px; display:none; }
+  .section { background:#fff; border:1px solid var(--line); border-radius:12px;
+             padding:16px 20px; margin-bottom:14px; }
+  .section h3 { margin:0 0 10px; font-size:16px; color:var(--accent); }
+  .row { padding:5px 0; font-size:14px; line-height:1.6; }
+  .why { color:var(--sub); font-size:13px; padding-left:12px; }
+  .insight { color:var(--warn); font-weight:600; }
+  .honest { margin-top:18px; font-size:12px; color:var(--sub); border-top:1px dashed var(--line); padding-top:12px; }
+</style>
+</head>
+<body>
+  <h1>履约罗盘 · 跨境履约参谋</h1>
+  <div class="sub">一句话描述你的货，一页算清怎么走最划算 · Zhihu Hackathon S3</div>
+
+  <textarea id="q" placeholder="例：1000件蓝牙耳机 货值5万美元 200kg 发美国"></textarea>
+  <div class="examples">试试：
+    <a onclick="fill('500件充电器 货值3万美元 120kg 发欧盟')">充电器→欧盟</a>
+    <a onclick="fill('2000件T恤 货值8万美元 500kg 发美国')">服装→美国</a>
+    <a onclick="fill('100件锂电池 货值2万美元 80kg 发美国')">锂电池(高风险)→美国</a>
+  </div>
+  <button onclick="run()">生成决策卡</button>
+
+  <div id="card"></div>
+
+<script>
+function fill(t){ document.getElementById('q').value = t; }
+
+function esc(s){ return String(s).replace(/[&<>]/g, c=>({'&':'&amp;','<':'&lt;','>':'&gt;'}[c])); }
+
+function render(c){
+  const p = c['货物画像'], d = c['决策卡'];
+  let h = `<div class="section"><h3>货物画像</h3>
+    <div class="row">${p.quantity}件 ${esc(p.category)} ｜ 货值 $${Number(p.value_usd).toLocaleString()} ｜ ${p.weight_kg}kg ｜ 发${esc(p.destination)}</div>
+    ${p.inferred_fields.length?`<div class="why">⚠ 未识别字段(用了默认值): ${p.inferred_fields.join(', ')}</div>`:''}</div>`;
+
+  h += `<div class="section"><h3>① 渠道选型</h3>`;
+  d['①渠道选型'].forEach((c,i)=>{ h += `<div class="row">${i+1}. ${esc(c.id)} ｜ $${c.cost_usd} ｜ ${c.days}天 ｜ 稳定${c.reliability} ｜ 得分${c.score}
+    <div class="why">→ ${esc(c.why)}</div></div>`; });
+  h += `</div>`;
+
+  const c2 = d['②报关预检'];
+  h += `<div class="section"><h3>② 报关预检</h3>
+    <div class="row">HS编码：<b>${esc(c2.hs_code)}</b>（${esc(c2.desc)}）</div>
+    <div class="row">申报要素：${c2.decl_elements.join('、')}</div>
+    <div class="row">查验风险：${esc(c2.inspection_risk)} — ${esc(c2.risk_note)}</div>
+    <div class="row">所需资质：${c2.certs.join('、')||'无'}</div>
+    <div class="why">依据：${esc(c2.basis)}</div></div>`;
+
+  const c3 = d['③到岸成本穿透'];
+  h += `<div class="section"><h3>③ 到岸成本穿透</h3>`;
+  for (const [k,v] of Object.entries(c3.items)) h += `<div class="row">${k}：$${Number(v).toLocaleString()}</div>`;
+  h += `<div class="row"><b>合计 $${Number(c3.total_usd).toLocaleString()}（货值的 ${c3.total_pct_of_value}%）</b></div>
+    <div class="row insight">★ ${esc(c3.insight)}</div></div>`;
+
+  const rs = d['④海外仓补货'], fx = d['⑤结汇窗口'];
+  h += `<div class="section"><h3>④ 海外仓补货</h3><div class="row">建议备货 ${rs.suggest_qty} 件 ｜ ${esc(rs.split)}</div></div>`;
+  h += `<div class="section"><h3>⑤ 结汇窗口</h3><div class="row">汇率 ${fx.base_rate} ｜ 建议 ${esc(fx.best_window)} @ ${fx.best_rate}</div></div>`;
+  h += `<div class="honest">${esc(c['诚实边界'])}</div>`;
+  return h;
+}
+
+async function run(){
+  const q = document.getElementById('q').value.trim();
+  if(!q){ alert('先 describe 一下你的货'); return; }
+  const box = document.getElementById('card');
+  box.style.display='block';
+  box.innerHTML = '<div class="section">正在算…</div>';
+  try {
+    const r = await fetch('/api/decide', {method:'POST', headers:{'Content-Type':'application/json'},
+      body: JSON.stringify({text:q})});
+    const c = await r.json();
+    box.innerHTML = render(c);
+  } catch(e) {
+    box.innerHTML = `<div class="section">API 未启动。本地演示：<code>python src/main.py "${esc(q)}"</code></div>`;
+  }
+}
+</script>
+</body>
+</html>
