@@ -1,23 +1,29 @@
 """
-主入口：一句话进来, 一张决策卡出去。
+主入口：一句话进来, 一张决策卡出去。也支持直接导报关文件。
 
 怎么跑：
-  不想装东西：python src/main.py "1000件蓝牙耳机 货值5万美元 200kg 发美国"
-  想开网页版：先 pip install -r requirements.txt
-             再 uvicorn src.main:app --reload
+  一句话:      python src/main.py "1000件蓝牙耳机 货值5万美元 200kg 发美国"
+  导入文件:    python src/main.py --file 报关资料.xlsx   (也认 pdf / csv)
+  开网页版:    pip install -r requirements.txt && uvicorn src.main:app --reload
+
+  想用 LLM(归类更准、文件识别更全)就配三个环境变量:
+    LLM_API_KEY / LLM_BASE_URL(默认 deepseek) / LLM_MODEL
+  不配也能跑, 自动走规则兜底。
 """
 import sys
 import os
+import argparse
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from src.agents import parser_agent, channel_agent, customs_agent, ops_agent
+from src.agents import parser_agent, channel_agent, customs_agent, ops_agent, doc_agent
 from src import cost_engine
 
 
-def decide(text: str) -> dict:
-    """核心编排: 输入一句话, 输出一页决策卡。"""
-    profile = parser_agent.parse(text)
+def decide(text: str, profile: dict = None) -> dict:
+    """核心编排: 输入一句话或一份文件画像, 输出一页决策卡。"""
+    if profile is None:
+        profile = parser_agent.parse(text)
     channels = channel_agent.recommend(profile)
     customs = customs_agent.precheck(profile)
     ops = ops_agent.advise(profile)
@@ -62,6 +68,7 @@ def _fmt(card: dict) -> str:
     lines.append("")
     lines.append("② 报关预检")
     lines.append(f"   HS编码: {c2['hs_code']}  ({c2['desc']})")
+    lines.append(f"   归类方式: {c2.get('classify_by', '样例库关键词匹配')}")
     lines.append(f"   申报要素: {', '.join(c2['decl_elements'])}")
     lines.append(f"   查验风险: {c2['inspection_risk']} — {c2['risk_note']}")
     lines.append(f"   所需资质(按{p['destination']}): {', '.join(c2['certs']) or '无'}")
@@ -91,8 +98,17 @@ def _fmt(card: dict) -> str:
 
 
 if __name__ == "__main__":
-    text = " ".join(sys.argv[1:]) or "1000件蓝牙耳机 货值5万美元 200kg 发美国"
-    print(_fmt(decide(text)))
+    ap = argparse.ArgumentParser(description="跨境履约参谋")
+    ap.add_argument("text", nargs="*", help="一句话描述货物")
+    ap.add_argument("--file", help="导入报关文件 (xlsx / pdf / csv)")
+    args = ap.parse_args()
+
+    if args.file:
+        card = decide("", profile=doc_agent.import_file(args.file))
+    else:
+        text = " ".join(args.text) or "1000件蓝牙耳机 货值5万美元 200kg 发美国"
+        card = decide(text)
+    print(_fmt(card))
 else:
     try:
         from fastapi import FastAPI
