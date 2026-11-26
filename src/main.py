@@ -44,6 +44,13 @@ def _fmt(card: dict) -> str:
     lines.append("跨境履约参谋 · 一页决策卡")
     lines.append("=" * 60)
     lines.append(f"货物: {p['quantity']}件 {p['category']} | 货值 ${p['value_usd']:,.0f} | {p['weight_kg']}kg | 发{p['destination']}")
+    tags = []
+    if p.get("has_battery"):
+        tags.append("带电")
+    if p.get("urgent"):
+        tags.append("加急")
+    if tags:
+        lines.append(f"  标记: {' / '.join(tags)}")
     if p["inferred_fields"]:
         lines.append(f"  ⚠ 未识别字段(用了默认值): {', '.join(p['inferred_fields'])}")
     lines.append("")
@@ -57,7 +64,7 @@ def _fmt(card: dict) -> str:
     lines.append(f"   HS编码: {c2['hs_code']}  ({c2['desc']})")
     lines.append(f"   申报要素: {', '.join(c2['decl_elements'])}")
     lines.append(f"   查验风险: {c2['inspection_risk']} — {c2['risk_note']}")
-    lines.append(f"   所需资质: {', '.join(c2['certs']) or '无'}")
+    lines.append(f"   所需资质(按{p['destination']}): {', '.join(c2['certs']) or '无'}")
     lines.append(f"   依据: {c2['basis']}")
     c3 = d["③到岸成本穿透"]
     lines.append("")
@@ -65,11 +72,15 @@ def _fmt(card: dict) -> str:
     for k, v in c3["items"].items():
         lines.append(f"   {k}: ${v:,.2f}")
     lines.append(f"   合计: ${c3['total_usd']:,.2f} (货值的 {c3['total_pct_of_value']}%)")
+    lines.append(f"   关税口径: {c3['duty_basis']}")
     lines.append(f"   ★ {c3['insight']}")
+    for w in c3.get("warnings", []):
+        lines.append(f"  ⚠ {w}")
     lines.append("")
     lines.append("④ 海外仓补货")
     rs = d["④海外仓补货"]
     lines.append(f"   建议备货 {rs['suggest_qty']} 件 | {rs['split']}")
+    lines.append(f"   算法: {rs['logic']}")
     fx = d["⑤结汇窗口"]
     lines.append("⑤ 结汇窗口")
     lines.append(f"   汇率 ${fx['base_rate']} | 建议 {fx['best_window']} @ {fx['best_rate']}")
