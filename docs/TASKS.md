@@ -23,14 +23,15 @@
 
 ## Nullix 的活：报关 + 仓储支付
 
-负责 `src/agents/customs_agent.py` 和 `src/agents/ops_agent.py`。
+负责报关和仓储支付这两块。你说主要写 Go，没问题，**就用 Go 写**：
 
-一样，有底子，在上面改：
-
-- `data/hs_samples.json` 现在就 4 类货，你多补几类常见的（衣服、玩具、家具这些）
+- 现成骨架在 `examples/go-customs/main.go`，先跑起来看看（命令在 `examples/go-customs/README.md`）
+- 规矩就一条：JSON 进、JSON 出，输出字段名跟 Python 版一字不差（hs_code、inspection_risk 这些），改了主程序对不上
+- `data/hs_samples.json` 现在就 4 类货，你多补几类常见的（衣服、玩具、家具这些），这个文件 Python 和 Go 都能读，是通用的
 - 报关那块加个目的地判断，欧盟和美国要的资质不一样
 - 备货那个公式很粗糙，你看看怎么改得像样点
-- 汇率是写死的快照，先这么用，注释里说明白是 demo 数据
+- 汇率是写死的快照，先这么用，说明白是 demo 数据就行
+- 前端不用你碰，归 luv
 
 ## 我负责的
 

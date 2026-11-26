@@ -38,10 +38,8 @@
 
 ## 技术选型
 
-Python 写的，别整复杂。
-
-- 后端 FastAPI 起一个 `/api/decide` 接口就够
-- 前端一个 html 页面，能填能看就行
+- 主链路用 Python，一个 FastAPI 接口，一个 html 页面，别整复杂
+- **语言不是硬要求**：模块之间只认 JSON 进、JSON 出，你顺手 Go 就用 Go，给了一个现成骨架在 `examples/go-customs/`
 - 数据先放 json 里，跑通了再想着接真接口
 - 解析先用关键词顶着，不接大模型也能跑
 
