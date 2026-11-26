@@ -111,12 +111,25 @@ if __name__ == "__main__":
     print(_fmt(card))
 else:
     try:
-        from fastapi import FastAPI
+        from fastapi import FastAPI, UploadFile
         app = FastAPI(title="Fulfillment Compass", description="跨境履约参谋")
 
         @app.post("/api/decide")
         def api_decide(payload: dict):
             return decide(payload.get("text", ""))
+
+        @app.post("/api/decide-file")
+        async def api_decide_file(f: UploadFile):
+            """报关文件直接丢进来(xlsx/pdf/csv), 存临时文件走同一套导入。"""
+            import tempfile, shutil
+            suffix = os.path.splitext(f.filename or "")[1].lower()
+            tmp = tempfile.NamedTemporaryFile(delete=False, suffix=suffix)
+            shutil.copyfileobj(f.file, tmp)
+            tmp.close()
+            try:
+                return decide("", profile=doc_agent.import_file(tmp.name))
+            finally:
+                os.unlink(tmp.name)
 
         @app.get("/")
         def health():
