@@ -1,6 +1,6 @@
 {
   "channels": [
-    {"id": "空运专线-普货", "mode": "空运专线", "rate_per_kg": 38, "days_min": 6, "days_max": 9, "reliability": 0.90, "supports": ["普货"], "notes": "双清包税, 旺季需提前3天订舱"},
+    {"id": "空运专线-普货", "mode": "空运专线", "rate_per_kg": 38, "days_min": 6, "days_max": 9, "reliability": 0.90, "supports": ["普货"], "notes": "门到门含清关, 旺季需提前3天订舱"},
     {"id": "海运专线-普货", "mode": "海运专线", "rate_per_kg": 9, "days_min": 28, "days_max": 38, "reliability": 0.82, "supports": ["普货", "大件"], "notes": "便宜但慢, 适合低时效补货"},
     {"id": "国际快递", "mode": "商业快递", "rate_per_kg": 65, "days_min": 3, "days_max": 5, "reliability": 0.97, "supports": ["普货", "带电", "品牌货"], "notes": "最快最贵, 适合紧急补货"},
     {"id": "铁路专线", "mode": "铁路", "rate_per_kg": 18, "days_min": 16, "days_max": 22, "reliability": 0.85, "supports": ["普货", "大件"], "notes": "中欧线性价比高"},
