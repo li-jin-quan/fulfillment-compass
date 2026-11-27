@@ -93,6 +93,65 @@ if HAS:
 else:
     print("  SKIP  没装 openpyxl")
 
+print("[6] 文件导入 · PDF(需 pdfplumber)")
+try:
+    import pdfplumber  # noqa: F401
+    HAS_PDF = True
+except ImportError:
+    HAS_PDF = False
+if HAS_PDF:
+    prof = doc_agent.import_file(os.path.join(ROOT, "data", "test_invoice.pdf"))
+    check("PDF 品名抽到", bool(prof.get("product_name")), str(prof.get("product_name")))
+    check("PDF 数量=2000", prof.get("quantity") == 2000, str(prof.get("quantity")))
+    check("PDF 货值=19000", prof.get("value_usd") == 19000, str(prof.get("value_usd")))
+    check("PDF 重量=260", prof.get("weight_kg") == 260, str(prof.get("weight_kg")))
+    check("PDF 目的国归一为美国", prof.get("destination") == "美国", str(prof.get("destination")))
+    check("PDF 带电耳机识别", prof.get("has_battery") is True, str(prof.get("has_battery")))
+else:
+    print("  SKIP  没装 pdfplumber")
+
+print("[7] 文件导入 · txt(微信甩来的大白话, 零依赖)")
+prof = doc_agent.import_file(os.path.join(ROOT, "data", "test_invoice.txt"))
+check("txt 品名抽到", bool(prof.get("product_name")), str(prof.get("product_name")))
+check("txt 数量=3000", prof.get("quantity") == 3000, str(prof.get("quantity")))
+check("txt 货值=38400", prof.get("value_usd") == 38400, str(prof.get("value_usd")))
+check("txt 目的国=美国", prof.get("destination") == "美国", str(prof.get("destination")))
+card = decide("", profile=prof)
+check("txt 服装品类命中", card["决策卡"]["②报关预检"]["hs_code"].startswith("6201") or
+      card["决策卡"]["②报关预检"]["desc"] != "样例库未命中, 需专业报关行确认",
+      card["决策卡"]["②报关预检"]["hs_code"])
+
+print("[8] 文件导入 · 图片(多模态 LLM, mock 验证调用链)")
+from src import llm_client  # noqa: E402
+_real_vision = llm_client.vision_json
+_real_enabled = llm_client.enabled
+try:
+    # 没配 key 时明确报错, 不能瞎猜
+    llm_client.enabled = lambda: False
+    try:
+        doc_agent.import_file(os.path.join(ROOT, "data", "test_invoice.png"))
+        check("图片无key时明确报错", False, "竟然没报错")
+    except SystemExit as e:
+        check("图片无key时明确报错", "多模态" in str(e), str(e))
+
+    # mock 视觉模型返回, 验证图片 -> 订单 -> 决策卡全链
+    llm_client.enabled = lambda: True
+    llm_client.vision_json = lambda img, mime, prompt, **kw: {
+        "product_name": "无线蓝牙耳机 TWS-88", "category": "耳机",
+        "quantity": 2000, "value_usd": 19000, "weight_kg": 260,
+        "destination": "美国", "currency": "USD", "unfound": [],
+    }
+    prof = doc_agent.import_file(os.path.join(ROOT, "data", "test_invoice.png"))
+    check("图片经视觉模型出订单", prof.get("quantity") == 2000 and prof.get("destination") == "美国",
+          str([prof.get(k) for k in ("quantity", "destination")]))
+    check("图片标记 extract_by=llm", prof.get("extract_by") == "llm", str(prof.get("extract_by")))
+    card = decide("", profile=prof)
+    check("图片走完整链路出卡", card["决策卡"]["②报关预检"]["hs_code"].startswith("8518"),
+          card["决策卡"]["②报关预检"]["hs_code"])
+finally:
+    llm_client.vision_json = _real_vision
+    llm_client.enabled = _real_enabled
+
 print()
 print(f"通过 {len(PASSED)} / 失败 {len(FAILED)}")
 if FAILED:

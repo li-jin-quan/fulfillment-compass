@@ -4,14 +4,16 @@
 报关员日常的真实工作流: 客户甩来一份发票、装箱单或采购清单,
 人工把它抄成报关单数据。这个 agent 干的就是把抄的活省掉。
 
-支持三种文件:
+支持六种文件:
   .xlsx  用 openpyxl 读(没装这个包就明确报错提示)
   .pdf   用 pdfplumber 抽文字和表格(同样没装就提示)
-  .csv   标准库直接读, 零依赖
+  .csv   .txt  标准库直接读, 零依赖
+  .png/.jpg/.jpeg/.webp  拍照或截图, 走多模态 LLM 直接看懂
 
 解析策略:
-  有 LLM -> 整表内容丢给 LLM, 按提示词抽成结构化订单, 什么歪表都能认
-  没 LLM -> 只做表头关键词映射, 认不出的字段老实标出来, 不瞎填
+  有 LLM -> 内容丢给 LLM, 按提示词抽成结构化订单, 什么歪表都能认
+  没 LLM -> 表格文件走表头关键词映射; txt 走正则关键词; 图片没有文本层,
+            老实报"需要配视觉模型", 不瞎猜(报关数据猜错要出事)
 """
 import csv
 import json
@@ -51,16 +53,23 @@ def _read_pdf(path: str):
         import pdfplumber
     except ImportError:
         raise SystemExit("读 pdf 需要 pdfplumber: pip install pdfplumber")
-    chunks = []
+    rows = []
     with pdfplumber.open(path) as pdf:
         for page in pdf.pages:
             t = page.extract_text() or ""
-            if t.strip():
-                chunks.append(t)
+            for line in t.splitlines():
+                if not line.strip():
+                    continue
+                # "Quantity: 2000" 这种拆成两列, 表头兜底才认得出
+                if ":" in line:
+                    k, v = line.split(":", 1)
+                    rows.append([k.strip(), v.strip()])
+                else:
+                    rows.append([line.strip()])
             for tbl in page.extract_tables():
                 for row in tbl:
-                    chunks.append(" | ".join(str(c) for c in row if c is not None))
-    return chunks
+                    rows.append([str(c) for c in row if c is not None])
+    return rows
 
 
 def _read_csv(path: str):
@@ -74,6 +83,51 @@ def _read_csv(path: str):
         except UnicodeDecodeError:
             continue
     return rows
+
+
+def _read_txt(path: str):
+    """txt 不是表格, 但报关资料经常就是一段文字(客户微信甩来的那种)。"""
+    for enc in ("utf-8-sig", "gbk"):
+        try:
+            with open(path, encoding=enc) as f:
+                text = f.read()
+            break
+        except UnicodeDecodeError:
+            continue
+    else:
+        text = ""
+    return [line.split() for line in text.splitlines() if line.strip()]
+
+
+def _read_image(path: str, ext: str) -> dict:
+    """
+    图片是拍照/截图, 没有文本层, 只能靠多模态模型看懂。
+    没配 key 或模型不支持就明确报错, 绝不用文件名瞎猜货物信息。
+    """
+    if not llm_client.enabled():
+        raise SystemExit(
+            "图片报关资料需要多模态模型: 配 LLM_API_KEY + LLM_VISION_MODEL "
+            "(比如 gpt-4o-mini / qwen-vl-max), 或者把图片存成 PDF/Excel 再传。"
+        )
+    mime = {"png": "image/png", "jpg": "image/jpeg", "jpeg": "image/jpeg",
+            "webp": "image/webp"}.get(ext.lstrip("."), "image/png")
+    with open(path, "rb") as f:
+        img = f.read()
+    if len(img) > 8 * 1024 * 1024:
+        raise SystemExit("图片超过 8MB, 先压缩一下再传")
+    order = llm_client.vision_json(
+        img, mime,
+        "这是一份报关资料(发票/装箱单/采购清单)的照片或截图。"
+        "把里面的字段整理成 JSON, 只输出 JSON:\n"
+        "{\"product_name\":\"品名\",\"category\":\"品类, 一个词, 比如 耳机/服装/玩具/家具/鞋靴/化妆品/灯具/手机配件/锂电池/充电器/杯子/普货\","
+        "\"quantity\":数量整数,\"value_usd\":总货值美元数字,\"weight_kg\":重量kg数字,"
+        "\"destination\":\"目的国\",\"currency\":\"币种\","
+        "\"unfound\":[\"没找到的字段\"]}\n"
+        "看不清的字段放进 unfound, 不要猜数字。",
+    )
+    if not order:
+        raise SystemExit("视觉模型没认出图片内容(或没配 LLM_VISION_MODEL), 换张清楚点的图或改用 PDF/Excel")
+    return order
 
 
 def _rows_to_text(rows) -> str:
@@ -155,28 +209,93 @@ def _extract_by_headers(rows) -> dict:
     return out
 
 
+def _extract_by_regex(rows) -> dict:
+    """
+    非表格文本(PDF 的文字行、txt 的大白话)没 LLM 时用它抠字段。
+    只认写得清清楚楚的字段, 抠不到就空着 —— 报关数据不猜。
+    """
+    import re
+    flat = " ".join(" ".join(str(c) for c in r if c) for r in rows)
+    out = {}
+    m = re.search(r"(?:品名|产品名称|product|description|item)\s*[：:]\s*([^\s,，|]+)", flat, re.I)
+    if not m:
+        m = re.search(r"\d+\s*(?:件|个|套|支|pcs)\s*([^，,。\s]{2,20})", flat, re.I)
+    if m:
+        out["product_name"] = m.group(1)
+    m = re.search(r"(\d+)\s*(?:件|个|套|支|pcs)", flat, re.I)
+    if not m:
+        m = re.search(r"(?:quantity|qty|件数)\s*[^\d]{0,12}(\d+)", flat, re.I)
+    if m:
+        out["quantity"] = int(m.group(1))
+    m = re.search(r"(?:货值|金额|总价|total\s*amount|amount)\s*[^\d]{0,6}([\d,.]+)\s*(万|w|W)?\s*(?:美元|usd|USD|元)?", flat)
+    if m:
+        num = float(m.group(1).replace(",", ""))
+        if m.group(2):
+            num *= 10000
+        out["value_usd"] = num
+    m = re.search(r"([\d,.]+)\s*(?:kg|KG|公斤|千克|毛重)", flat)
+    if m:
+        out["weight_kg"] = float(m.group(1).replace(",", ""))
+    aliases = {
+        "美国": ("美国", "USA", "U.S.A", "United States"),
+        "欧盟": ("欧盟", "EU", "European Union"),
+        "德国": ("德国", "Germany"), "法国": ("法国", "France"),
+        "日本": ("日本", "Japan"), "英国": ("英国", "UK", "United Kingdom"),
+        "东南亚": ("东南亚", "Southeast Asia"),
+    }
+    for dest, names in aliases.items():
+        if any(n in flat for n in names):
+            out["destination"] = dest
+            break
+    return out
+
+
 def import_file(path: str) -> dict:
     """主入口: 文件路径 -> 订单画像 (和 parser_agent.parse 的输出同一套字段)。"""
     if not os.path.isfile(path):
         raise SystemExit(f"文件不存在: {path}")
     ext = os.path.splitext(path)[1].lower()
-    if ext == ".xlsx":
-        rows = _read_xlsx(path)
-    elif ext == ".pdf":
-        rows = _read_pdf(path)
-    elif ext == ".csv":
-        rows = _read_csv(path)
+    text = ""
+    if ext in (".png", ".jpg", ".jpeg", ".webp"):
+        # 图片直接走视觉模型, 返回的就是订单字段, 不经过表格解析
+        order = _read_image(path, ext)
+        rows = []
     else:
-        raise SystemExit("只认 xlsx / pdf / csv, 其他格式转成这三种再来")
-
-    text = _rows_to_text(rows)
-    order = _extract_by_llm(text) if llm_client.enabled() else _extract_by_headers(rows)
+        if ext == ".xlsx":
+            rows = _read_xlsx(path)
+        elif ext == ".pdf":
+            rows = _read_pdf(path)
+        elif ext == ".csv":
+            rows = _read_csv(path)
+        elif ext in (".txt", ".md"):
+            rows = _read_txt(path)
+        else:
+            raise SystemExit(
+                "只认 xlsx / pdf / csv / txt / png / jpg / webp, 其他格式转成这些再来"
+            )
+        text = _rows_to_text(rows)
+        order = _extract_by_llm(text) if llm_client.enabled() else _extract_by_headers(rows)
+        # 没 LLM 时: 表头映射没认全的, 用正则从文字里补
+        if not llm_client.enabled():
+            for k, v in _extract_by_regex(rows).items():
+                order.setdefault(k, v)
 
     if not order or not order.get("product_name"):
         raise SystemExit(
             "文件里的关键字段(品名)没认出来。配了 LLM_API_KEY 可以大幅提升识别率,\n"
             "或者把品名/数量/货值/重量/目的国补进文件表头里再试。"
         )
+
+    # 目的国统一成中文 (发票上常写 USA / Germany, 报关逻辑只认中文)
+    dest_aliases = {
+        "USA": "美国", "U.S.A": "美国", "United States": "美国", "US": "美国",
+        "EU": "欧盟", "European Union": "欧盟",
+        "Germany": "德国", "France": "法国", "Japan": "日本",
+        "UK": "英国", "United Kingdom": "英国",
+    }
+    dest = str(order.get("destination", "")).strip()
+    if dest in dest_aliases:
+        order["destination"] = dest_aliases[dest]
 
     # 拼一句话走统一解析入口, 品类/带电这些衍生判断复用现成逻辑
     summary = (

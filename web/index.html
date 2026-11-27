@@ -90,8 +90,8 @@
   </div>
   <div class="actions">
     <button onclick="run()">四位专家, 开算</button>
-    <span class="filebox">或者导报关资料：
-      <input type="file" id="f" accept=".xlsx,.pdf,.csv">
+    <span class="filebox">或者导报关资料（Excel / PDF / CSV / TXT / 图片）：
+      <input type="file" id="f" accept=".xlsx,.pdf,.csv,.txt,.md,.png,.jpg,.jpeg,.webp">
       <button class="ghost" onclick="runFile()">解析文件</button>
     </span>
   </div>
@@ -218,7 +218,7 @@ async function run(){
 
 async function runFile(){
   const f = document.getElementById('f').files[0];
-  if(!f){ alert('先选一个 xlsx / pdf / csv 文件'); return; }
+  if(!f){ alert('先选一个报关资料: xlsx / pdf / csv / txt / 图片'); return; }
   const fd = new FormData();
   fd.append('f', f);
   decideFetch('/api/decide-file', {method:'POST', body: fd});

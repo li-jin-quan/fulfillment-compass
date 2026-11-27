@@ -63,3 +63,43 @@ def chat_json(messages: list, temperature: float = 0.2):
         return json.loads(text)
     except json.JSONDecodeError:
         return None
+
+
+def vision_json(image_bytes: bytes, mime: str, prompt: str, temperature: float = 0.1):
+    """
+    图片报关资料 (截图/拍照的发票) 走多模态模型理解。
+    用 OpenAI 兼容的 image_url + base64 格式, 支持换任意视觉模型。
+    模型从 LLM_VISION_MODEL 读; 没配就退回 LLM_MODEL; 都没有就返回 None 让上层降级。
+    """
+    key = os.environ.get("LLM_API_KEY")
+    if not key:
+        return None
+    base = os.environ.get("LLM_BASE_URL", DEFAULT_BASE).rstrip("/")
+    model = os.environ.get("LLM_VISION_MODEL") or os.environ.get("LLM_MODEL", DEFAULT_MODEL)
+    import base64 as _b64
+    data_uri = "data:%s;base64,%s" % (mime, _b64.b64encode(image_bytes).decode("ascii"))
+    payload = {
+        "model": model,
+        "messages": [{"role": "user", "content": [
+            {"type": "text", "text": prompt},
+            {"type": "image_url", "image_url": {"url": data_uri}},
+        ]}],
+        "temperature": temperature,
+    }
+    req = urllib.request.Request(
+        base + "/chat/completions",
+        data=json.dumps(payload).encode("utf-8"),
+        headers={
+            "Authorization": "Bearer " + key,
+            "Content-Type": "application/json",
+            "User-Agent": "fulfillment-compass",
+        },
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=TIMEOUT) as r:
+            data = json.loads(r.read().decode("utf-8"))
+            text = data["choices"][0]["message"]["content"]
+            return json.loads(text)
+    except Exception:
+        return None
