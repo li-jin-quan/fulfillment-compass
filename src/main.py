@@ -72,6 +72,9 @@ def _fmt(card: dict) -> str:
     lines.append(f"   申报要素: {', '.join(c2['decl_elements'])}")
     lines.append(f"   查验风险: {c2['inspection_risk']} — {c2['risk_note']}")
     lines.append(f"   所需资质(按{p['destination']}): {', '.join(c2['certs']) or '无'}")
+    doc_line = ' ｜ '.join(f"{d['name']}:{d['status']}" for d in c2.get("docs_check", []))
+    lines.append(f"   单证齐套: {doc_line}")
+    lines.append(f"   {c2.get('docs_risk', '')}")
     lines.append(f"   依据: {c2['basis']}")
     c3 = d["③到岸成本穿透"]
     lines.append("")

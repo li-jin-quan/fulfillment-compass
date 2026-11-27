@@ -152,6 +152,18 @@ finally:
     llm_client.vision_json = _real_vision
     llm_client.enabled = _real_enabled
 
+print("[9] 单证齐套 · 失败识别与业务后果")
+c2 = decide("1000件蓝牙耳机 货值5万美元 200kg 发美国 核注清单拉取失败 核放单缺失")["决策卡"]["②报关预检"]
+docs = {d["name"]: d["status"] for d in c2["docs_check"]}
+check("四类单证都列出来", len(docs) == 4, str(len(docs)))
+check("核注清单失败被认出", docs.get("核注清单") == "拉取失败", str(docs.get("核注清单")))
+check("核放单缺失被认出", docs.get("核放单") == "拉取失败", str(docs.get("核放单")))
+check("没提的单证不编状态", docs.get("报关单") == "待核实" and docs.get("离境备案清单") == "待核实", str(docs))
+check("失败后果写进风险", "滞箱费" in c2["docs_risk"] and "核注清单" in c2["docs_risk"], c2["docs_risk"])
+c2b = decide("1000件蓝牙耳机 货值5万美元 200kg 发美国")["决策卡"]["②报关预检"]
+check("正常场景只提示核实", "拉取失败" not in c2b["docs_risk"] and "需从关检系统拉取核实" in c2b["docs_risk"],
+      c2b["docs_risk"])
+
 print()
 print(f"通过 {len(PASSED)} / 失败 {len(FAILED)}")
 if FAILED:

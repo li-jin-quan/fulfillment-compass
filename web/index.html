@@ -173,12 +173,22 @@ function cardChannel(list, p){
 
 function cardCustoms(c2, p){
   const certTag = c2.certs.length ? c2.certs.join('、') : '无';
+  const docs = c2.docs_check || [];
+  const docLine = docs.map(d =>
+    `${esc(d.name)} <span style="color:${d.status==='拉取失败'?'var(--warn)':'var(--sub)'}">${esc(d.status)}</span>`
+  ).join(' ｜ ');
+  const risk = c2.docs_risk || '';
+  const riskHtml = risk.indexOf('拉取失败') >= 0
+    ? `<div class="warnbox">⚠ ${esc(risk)}</div>`
+    : `<div class="why">${esc(risk)}</div>`;
   return head(CARDS[1]) + `
     <div class="row">HS 编码：<b>${esc(c2.hs_code)}</b>（${esc(c2.desc)}）</div>
     <div class="row">归类方式：${esc(c2.classify_by || '样例库关键词匹配')}</div>
     <div class="row">申报要素：${c2.decl_elements.join('、')}</div>
     <div class="row">查验风险：<b>${esc(c2.inspection_risk)}</b> — ${esc(c2.risk_note)}</div>
     <div class="row">按 ${esc(p.destination)} 给资质：<b>${esc(certTag)}</b></div>
+    <div class="row" style="margin-top:6px">单证齐套：${docLine}</div>
+    ${riskHtml}
     <div class="why">依据：${esc(c2.basis)}</div>`;
 }
 

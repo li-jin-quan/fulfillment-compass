@@ -12,12 +12,42 @@
 """
 import json
 import os
+import re
 
 from .. import llm_client
 
-DATA = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(__file__))), "data", "hs_samples.json")
+_BASE = os.path.dirname(os.path.dirname(os.path.dirname(__file__)))
+DATA = os.path.join(_BASE, "data", "hs_samples.json")
+DOCS_DATA = os.path.join(_BASE, "data", "customs_docs.json")
 
 DEST_MAP = {"欧盟": "欧盟", "欧洲": "欧盟", "德国": "欧盟", "法国": "欧盟"}
+
+FAIL_WORDS = ("拉取失败", "失败", "缺失", "没拉到", "不齐", "异常", "未入库")
+
+
+def _doc_check(profile: dict):
+    """四类单证齐套性。只认输入里明说的失败, 没说就标待核实, 绝不编状态。"""
+    with open(DOCS_DATA, encoding="utf-8") as f:
+        defs = json.load(f)["docs"]
+    raw = profile.get("raw", "")
+    rows, risks = [], []
+    for d in defs:
+        pat = re.escape(d["id"]) + r"[^\n，。；,;]{0,12}(" + "|".join(FAIL_WORDS) + ")"
+        failed = bool(re.search(pat, raw))
+        rows.append({
+            "name": d["id"],
+            "stage": d["stage"],
+            "status": "拉取失败" if failed else "待核实",
+            "why": d["why"],
+            "on_fail": d["on_fail"],
+        })
+        if failed:
+            risks.append(d["id"] + d["on_fail"])
+    if risks:
+        risk = "；".join(risks) + "。建议先补拉这几道单证再安排出运"
+    else:
+        risk = "四类单证需从关检系统拉取核实, 缺任何一道都会卡关"
+    return rows, risk
 
 
 def _load():
@@ -65,6 +95,7 @@ def precheck(profile: dict) -> dict:
     samples = data["samples"]
     cat = profile["category"]
     dest = profile["destination"]
+    docs_check, docs_risk = _doc_check(profile)
 
     # 路径一: LLM 归类 (库里校验过编码, 不会编造)
     llm_hit = None
@@ -97,6 +128,8 @@ def precheck(profile: dict) -> dict:
             "basis": hit["basis"],
             "classify_by": classify_by,
             "confidence": "中-高",
+            "docs_check": docs_check,
+            "docs_risk": docs_risk,
         }
     return {
         "hs_code": "待人工归类",
@@ -110,4 +143,6 @@ def precheck(profile: dict) -> dict:
         "basis": "样例库无匹配条目 (诚实边界: 不编造编码)",
         "classify_by": classify_by,
         "confidence": "低",
+        "docs_check": docs_check,
+        "docs_risk": docs_risk,
     }

@@ -30,7 +30,8 @@ Read in this order. Each step builds on the last one.
 1. `src/main.py` - `decide()`. The whole flow, about 20 lines.
 2. `src/agents/parser_agent.py` - turn one sentence into a cargo profile.
 3. `src/agents/channel_agent.py` - hard filters first (battery, weight), then score.
-4. `src/agents/customs_agent.py` - HS code, certs, inspection risk. LLM helps here.
+4. `src/agents/customs_agent.py` - HS code, certs, inspection risk, and the
+   four customs documents check. LLM helps with classification only.
 5. `src/cost_engine.py` - landed cost. Pure math, no LLM.
 6. `src/agents/ops_agent.py` - restock amount and FX window.
 7. `src/agents/doc_agent.py` - xlsx / pdf / csv / txt / image import.
@@ -57,7 +58,8 @@ to local rules and the page still works. See `docs/DEMO.md` for the full setup.
 ## Decision card output
 
 1. Channel pick - candidates scored by cost / speed / reliability
-2. Customs pre-check - HS code suggestion, declaration elements, inspection risk
+2. Customs pre-check - HS code suggestion, declaration elements, inspection risk,
+   plus a four-document completeness check
 3. Landed-cost breakdown - freight, duty, storage, last mile, FX loss
 4. Warehouse restock - how much and when
 5. FX settlement - rate position and suggested window
