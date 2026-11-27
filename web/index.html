@@ -74,11 +74,22 @@
             padding-top:14px; text-align:center; }
   .errbox { margin-top:30px; background:var(--panel); border:1px solid #7a3546; border-radius:12px;
             padding:18px; font-size:14px; line-height:1.8; display:none; }
+  .topbar { display:flex; justify-content:flex-end; margin-bottom:12px; }
+  .engine { font-size:12px; padding:5px 12px; border-radius:20px;
+            background:#14331f; border:1px solid #27633a; color:#7ee2a8; }
+  .engine.local { background:#332a14; border-color:#6b5420; color:#fbbf24; }
+  #gate { display:none; margin-bottom:18px; background:var(--panel); border:1px solid var(--line);
+          border-radius:12px; padding:13px 18px; font-size:14px; color:var(--sub); }
+  #gate input { padding:9px 13px; margin:0 10px; font-size:14px; color:var(--ink);
+                background:var(--panel2); border:1px solid var(--line); border-radius:8px; width:190px; }
 </style>
 </head>
 <body>
+  <div class="topbar"><span class="engine" id="engine">本地规则</span></div>
   <h1><span class="compass">履约罗盘</span> · 跨境履约参谋</h1>
   <div class="sub">四位专家接力算一票货：渠道 · 报关 · 仓储结汇 · 成本 —— 一句话或一份报关资料, 出一页决策卡 · Zhihu Hackathon S3</div>
+  <div id="gate">现场演示口令：<input id="pass" type="password" placeholder="问工作人员要">
+    <button class="ghost" onclick="savePass()">记下来</button></div>
 
   <textarea id="q" placeholder="例：1000件蓝牙耳机 货值5万美元 200kg 加急 发美国"></textarea>
   <div class="examples">试试：
@@ -111,6 +122,29 @@ const CARDS = [
 
 function fill(t){ document.getElementById('q').value = t; }
 function esc(s){ return String(s).replace(/[&<>]/g, c=>({'&':'&amp;','<':'&lt;','>':'&gt;'}[c])); }
+
+/* 口令只在本浏览器存着, 不做账号那套 */
+let PASS = sessionStorage.getItem('fc_pass') || '';
+function savePass(){
+  PASS = document.getElementById('pass').value.trim();
+  sessionStorage.setItem('fc_pass', PASS);
+  document.getElementById('gate').style.display='none';
+}
+function hdr(json){
+  const h = json ? {'Content-Type':'application/json'} : {};
+  if(PASS) h['X-Demo-Pass'] = PASS;
+  return h;
+}
+async function loadConfig(){
+  try {
+    const c = await (await fetch('/api/config')).json();
+    const e = document.getElementById('engine');
+    e.textContent = c.engine || '本地规则';
+    e.className = 'engine' + (c.llm_online ? '' : ' local');
+    if(c.need_passcode) document.getElementById('gate').style.display='block';
+  } catch(e) {}
+}
+loadConfig();
 
 /* 加载中: 四张卡片先立起来, 圆点闪 = 专家在干活 */
 function showWorking(){
@@ -213,15 +247,16 @@ async function decideFetch(url, body){
 async function run(){
   const q = document.getElementById('q').value.trim();
   if(!q){ alert('先把货描述一下'); return; }
-  decideFetch('/api/decide', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({text:q})});
+  decideFetch('/api/decide', {method:'POST', headers:hdr(true), body: JSON.stringify({text:q})});
 }
 
 async function runFile(){
   const f = document.getElementById('f').files[0];
   if(!f){ alert('先选一个报关资料: xlsx / pdf / csv / txt / 图片'); return; }
+  if(f.size > 8*1024*1024){ alert('文件太大了, 最多 8MB'); return; }
   const fd = new FormData();
   fd.append('f', f);
-  decideFetch('/api/decide-file', {method:'POST', body: fd});
+  decideFetch('/api/decide-file', {method:'POST', headers:hdr(false), body: fd});
 }
 </script>
 </body>

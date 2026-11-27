@@ -9,9 +9,12 @@ LLM 客户端: 一个极简的 OpenAI 兼容接口调用器, 故意不装 SDK。
 为什么用 urllib 不用 openai 包: 少一个依赖, 谁拉下来都能跑, 也不会有
 SDK 版本地狱。报错一律返回 None, 让上层自己决定怎么降级。
 """
+import hashlib
 import json
 import os
 import urllib.request
+
+from src import guard
 
 DEFAULT_BASE = "https://api.deepseek.com/v1"
 DEFAULT_MODEL = "deepseek-chat"
@@ -27,6 +30,8 @@ def chat(messages: list, force_json: bool = True, temperature: float = 0.2):
     key = os.environ.get("LLM_API_KEY")
     if not key:
         return None
+    if not guard.take_llm_slot():
+        return None  # 今天的额度用完了, 让上层走本地规则
     base = os.environ.get("LLM_BASE_URL", DEFAULT_BASE).rstrip("/")
     model = os.environ.get("LLM_MODEL", DEFAULT_MODEL)
     payload = {
@@ -55,14 +60,22 @@ def chat(messages: list, force_json: bool = True, temperature: float = 0.2):
 
 
 def chat_json(messages: list, temperature: float = 0.2):
-    """要 JSON 的场合用这个, 解析失败也返回 None。"""
+    """要 JSON 的场合用这个, 解析失败也返回 None。同一份输入只问一次模型。"""
+    model = os.environ.get("LLM_MODEL", DEFAULT_MODEL)
+    ck = guard.cache_key("chat", json.dumps(messages, sort_keys=True, ensure_ascii=False)
+                         + "|" + model + "|" + str(temperature))
+    hit = guard.cache_get(ck)
+    if hit is not None:
+        return hit
     text = chat(messages, force_json=True, temperature=temperature)
     if text is None:
         return None
     try:
-        return json.loads(text)
+        result = json.loads(text)
     except json.JSONDecodeError:
         return None
+    guard.cache_set(ck, result)
+    return result
 
 
 def vision_json(image_bytes: bytes, mime: str, prompt: str, temperature: float = 0.1):
@@ -74,8 +87,15 @@ def vision_json(image_bytes: bytes, mime: str, prompt: str, temperature: float =
     key = os.environ.get("LLM_API_KEY")
     if not key:
         return None
-    base = os.environ.get("LLM_BASE_URL", DEFAULT_BASE).rstrip("/")
     model = os.environ.get("LLM_VISION_MODEL") or os.environ.get("LLM_MODEL", DEFAULT_MODEL)
+    ck = guard.cache_key("vision", hashlib.sha256(image_bytes).hexdigest()
+                         + "|" + prompt + "|" + model)
+    hit = guard.cache_get(ck)
+    if hit is not None:
+        return hit
+    if not guard.take_llm_slot():
+        return None
+    base = os.environ.get("LLM_BASE_URL", DEFAULT_BASE).rstrip("/")
     import base64 as _b64
     data_uri = "data:%s;base64,%s" % (mime, _b64.b64encode(image_bytes).decode("ascii"))
     payload = {
@@ -100,6 +120,8 @@ def vision_json(image_bytes: bytes, mime: str, prompt: str, temperature: float =
         with urllib.request.urlopen(req, timeout=TIMEOUT) as r:
             data = json.loads(r.read().decode("utf-8"))
             text = data["choices"][0]["message"]["content"]
-            return json.loads(text)
+            result = json.loads(text)
+            guard.cache_set(ck, result)
+            return result
     except Exception:
         return None

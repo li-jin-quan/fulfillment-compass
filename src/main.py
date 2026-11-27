@@ -111,16 +111,64 @@ if __name__ == "__main__":
     print(_fmt(card))
 else:
     try:
-        from fastapi import FastAPI, UploadFile
-        app = FastAPI(title="Fulfillment Compass", description="跨境履约参谋")
+        from fastapi import FastAPI, Request, Header, UploadFile
+        from fastapi.responses import FileResponse, JSONResponse
+        from src import guard, llm_client
+
+        app = FastAPI(title="履约罗盘", description="跨境履约参谋")
+        WEB = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                           "web", "index.html")
+
+        def _gate(request, pass_header):
+            """口令 + 限流。过不了就挡下来, 过得了返回 None。"""
+            if not guard.passcode_ok(pass_header):
+                return JSONResponse({"detail": "口令不对, 找现场工作人员要"}, status_code=401)
+            ip = request.client.host if request.client else "unknown"
+            ok, msg = guard.allow_request(ip)
+            if not ok:
+                return JSONResponse({"detail": msg}, status_code=429)
+            return None
+
+        @app.get("/")
+        def index():
+            """页面和接口同一个服务, 浏览器直接开这个地址就行。"""
+            return FileResponse(WEB)
+
+        @app.get("/api/config")
+        def api_config():
+            u = guard.usage()
+            online = llm_client.enabled()
+            return {
+                "need_passcode": guard.need_passcode(),
+                "engine": "AI 在线" if online else "本地规则",
+                "llm_online": online,
+                "llm_used": u["llm_used"],
+                "llm_limit": u["llm_limit"],
+            }
 
         @app.post("/api/decide")
-        def api_decide(payload: dict):
-            return decide(payload.get("text", ""))
+        def api_decide(payload: dict, request: Request, x_demo_pass: str = Header(default="")):
+            blocked = _gate(request, x_demo_pass)
+            if blocked:
+                return blocked
+            text = (payload.get("text") or "").strip()
+            if not text:
+                return JSONResponse({"detail": "先把货描述一下"}, status_code=400)
+            if len(text) > guard.MAX_TEXT:
+                return JSONResponse({"detail": "描述太长了, 压到 2000 字以内"}, status_code=400)
+            return decide(text)
 
         @app.post("/api/decide-file")
-        async def api_decide_file(f: UploadFile):
-            """报关文件直接丢进来(xlsx/pdf/csv), 存临时文件走同一套导入。"""
+        async def api_decide_file(f: UploadFile, request: Request, x_demo_pass: str = Header(default="")):
+            """报关文件直接丢进来, 存临时文件走同一套导入。"""
+            blocked = _gate(request, x_demo_pass)
+            if blocked:
+                return blocked
+            f.file.seek(0, 2)
+            size = f.file.tell()
+            f.file.seek(0)
+            if size > guard.MAX_FILE:
+                return JSONResponse({"detail": "文件太大了, 最多 8MB"}, status_code=400)
             import tempfile, shutil
             suffix = os.path.splitext(f.filename or "")[1].lower()
             tmp = tempfile.NamedTemporaryFile(delete=False, suffix=suffix)
@@ -131,7 +179,7 @@ else:
             finally:
                 os.unlink(tmp.name)
 
-        @app.get("/")
+        @app.get("/api/health")
         def health():
             return {"status": "ok", "service": "fulfillment-compass"}
     except ImportError:
