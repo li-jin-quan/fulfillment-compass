@@ -19,6 +19,30 @@
   h1 .compass { color:#5ea0ff; }
   .sub { color:var(--sub); font-size:14px; margin-bottom:26px; }
 
+  /* 未登录: 只留登录门, 正文一律不露 */
+  body.gated h1, body.gated .sub, body.gated textarea, body.gated .examples,
+  body.gated .actions, body.gated #profile, body.gated #agents,
+  body.gated #err, body.gated .honest, body.gated .topbar, body.gated .workbar {
+    display:none !important;
+  }
+
+  /* ── 登录门(大气版) ── */
+  #gate { display:block; max-width:540px; margin:64px auto; padding:34px 38px 30px;
+          background:linear-gradient(155deg,#202a4a 0%,#161d31 70%);
+          border:1px solid #3b4a7a; border-radius:20px;
+          box-shadow:0 24px 70px rgba(0,0,0,.5), inset 0 1px 0 rgba(255,255,255,.05); }
+  .login-brand { font-size:24px; font-weight:800; letter-spacing:1px; margin-bottom:6px; }
+  .login-brand span { color:#5ea0ff; }
+  .login-hint { font-size:13px; color:var(--sub); margin-bottom:22px; }
+  .login-row { display:flex; align-items:center; gap:14px; margin-bottom:14px; }
+  .login-row span { width:44px; font-size:14px; color:var(--sub); }
+  #gate input { flex:1; padding:12px 14px; font-size:15px; color:var(--ink);
+                background:var(--panel2); border:1px solid var(--line); border-radius:10px; }
+  .login-btn { width:100%; margin-top:8px; padding:14px; font-size:16px; font-weight:700;
+               letter-spacing:1px; color:#fff; border:0; border-radius:12px; cursor:pointer;
+               background:linear-gradient(135deg,#2563eb,#4f46e5); }
+  #loginerr { min-height:18px; margin-top:10px; font-size:13px; text-align:center; color:var(--warn); }
+
   textarea { width:100%; height:84px; padding:14px; font-size:15px; color:var(--ink);
              border:1px solid var(--line); border-radius:12px; resize:vertical;
              background:var(--panel); }
@@ -34,6 +58,14 @@
   .examples a { cursor:pointer; color:#7aa5ff; margin-right:14px; text-decoration:none;
                 border-bottom:1px dashed #3b4a7a; }
 
+  /* ── 活动进度条(加载中) ── */
+  .workbar { display:none; height:14px; margin-top:28px; border-radius:9px; overflow:hidden;
+             background:var(--panel2); border:1px solid var(--line); }
+  .workbar i { display:block; height:100%; width:10%; border-radius:9px;
+               background:linear-gradient(90deg,#2563eb,#38bdf8,#34d399,#c084fc);
+               background-size:200% 100%; animation:work 1.3s ease-in-out infinite; }
+  @keyframes work { 0%{width:8%} 50%{width:78%} 100%{width:8%} }
+
   /* ── 四位专家状态条(加载中) ── */
   #agents { display:none; margin-top:30px; }
   .agrid { display:grid; grid-template-columns:1fr 1fr; gap:16px; }
@@ -41,13 +73,13 @@
   .acard { background:var(--panel); border:1px solid var(--line); border-radius:14px;
            padding:16px 18px; opacity:0; transform:translateY(14px);
            animation:rise .45s ease forwards; position:relative; overflow:hidden; }
-  .acard::before { content:''; position:absolute; inset:0 0 auto 0; height:3px;
-                   background:var(--ac,#5ea0ff); }
+  .acard::before { content:''; position:absolute; inset:0 0 auto 0; height:6px;
+                   background:var(--ac,#5ea0ff); box-shadow:0 0 14px var(--ac,#5ea0ff); }
   .acard:nth-child(1){ animation-delay:.05s } .acard:nth-child(2){ animation-delay:.22s }
   .acard:nth-child(3){ animation-delay:.39s } .acard:nth-child(4){ animation-delay:.56s }
   @keyframes rise { to { opacity:1; transform:none; } }
   .ahead { display:flex; align-items:center; gap:10px; margin-bottom:12px; }
-  .adot { width:9px; height:9px; border-radius:50%; background:var(--ac); }
+  .adot { width:11px; height:11px; border-radius:50%; background:var(--ac); }
   .adot.working { animation:pulse .9s ease infinite; }
   @keyframes pulse { 50% { opacity:.25; } }
   .aname { font-size:15px; font-weight:700; }
@@ -74,27 +106,34 @@
             padding-top:14px; text-align:center; }
   .errbox { margin-top:30px; background:var(--panel); border:1px solid #7a3546; border-radius:12px;
             padding:18px; font-size:14px; line-height:1.8; display:none; }
-  .topbar { display:flex; justify-content:flex-end; margin-bottom:12px; }
-  .engine { font-size:12px; padding:5px 12px; border-radius:20px;
+  .topbar { display:flex; justify-content:flex-end; align-items:center; gap:10px;
+            margin-bottom:18px; padding:10px 16px; background:var(--panel);
+            border:1px solid var(--line); border-radius:12px; }
+  .topbar::before { content:'履约罗盘 · 运行中'; margin-right:auto; font-size:13px;
+                    font-weight:700; color:var(--sub); letter-spacing:.5px; }
+  .engine { font-size:13px; font-weight:600; padding:7px 16px; border-radius:20px;
             background:#14331f; border:1px solid #27633a; color:#7ee2a8; }
   .engine.local { background:#332a14; border-color:#6b5420; color:#fbbf24; }
-  .logout { font-size:12px; padding:5px 12px; margin-left:8px; border-radius:20px;
+  .logout { font-size:13px; padding:7px 16px; border-radius:20px;
             background:var(--panel2); border:1px solid var(--line); color:var(--sub);
             cursor:pointer; display:none; }
-  #gate { display:block; margin-bottom:18px; background:var(--panel); border:1px solid var(--line);
-          border-radius:12px; padding:13px 18px; font-size:14px; color:var(--sub); }
-  #gate input { padding:9px 13px; margin:0 10px; font-size:14px; color:var(--ink);
-                background:var(--panel2); border:1px solid var(--line); border-radius:8px; width:190px; }
 </style>
 </head>
-<body>
+<body class="gated">
   <div class="topbar"><span class="engine" id="engine">本地规则</span><button class="logout" id="logout" onclick="doLogout()">退出</button></div>
+
+  <div id="gate">
+    <div class="login-brand"><span>履约罗盘</span> · 跨境履约参谋</div>
+    <div class="login-hint">四位专家接力算一票货 · 先拖开拼图, 再登录进入</div>
+    <div class="login-row"><span>账号</span><input id="user" type="text" placeholder="admin" autocomplete="username"></div>
+    <div class="login-row"><span>密码</span><input id="pass" type="password" placeholder="问工作人员要" autocomplete="current-password" onkeydown="if(event.key==='Enter')login()"></div>
+    <div id="puzzle-slot"></div>
+    <button class="login-btn" onclick="login()">解锁并进入</button>
+    <div id="loginerr"></div>
+  </div>
+
   <h1><span class="compass">履约罗盘</span> · 跨境履约参谋</h1>
   <div class="sub">四位专家接力算一票货：渠道 · 报关 · 仓储结汇 · 成本 —— 一句话或一份报关资料, 出一页决策卡 · Zhihu Hackathon S3</div>
-  <div id="gate">账号 <input id="user" type="text" placeholder="admin" autocomplete="username">
-    密码 <input id="pass" type="password" placeholder="问工作人员要" autocomplete="current-password" onkeydown="if(event.key==='Enter')login()">
-    <button class="ghost" onclick="login()">登录</button>
-    <span id="loginerr" style="color:var(--warn);margin-left:10px"></span></div>
 
   <textarea id="q" placeholder="例：1000件蓝牙耳机 货值5万美元 200kg 加急 发美国"></textarea>
   <div class="examples">试试：
@@ -112,6 +151,7 @@
     </span>
   </div>
 
+  <div class="workbar" id="workbar"><i></i></div>
   <div id="profile"></div>
   <div id="agents" class="agrid"></div>
   <div id="err" class="errbox"></div>
@@ -129,28 +169,37 @@ const CARDS = [
 function fill(t){ document.getElementById('q').value = t; }
 function esc(s){ return String(s).replace(/[&<>]/g, c=>({'&':'&amp;','<':'&lt;','>':'&gt;'}[c])); }
 
-/* 登录拿到的 token 只放当前标签页, 关掉就没了 */
+/* 登录拿到的会话 token 只放当前标签页, 关掉就没了 */
 let TOKEN = sessionStorage.getItem('fc_token') || '';
+function lockApp(){
+  document.body.classList.add('gated');
+  document.getElementById('gate').style.display='block';
+}
+function enterApp(){
+  document.body.classList.remove('gated');
+  document.getElementById('gate').style.display='none';
+  document.getElementById('logout').style.display='inline-block';
+}
 function showGate(msg){
-  const g = document.getElementById('gate');
-  g.style.display='block';
+  lockApp();
   document.getElementById('loginerr').textContent = msg || '';
 }
 async function login(){
-  if(!window.Captcha || !Captcha.voucher){ showGate('先把上面的拼图拖开'); return; }
+  if(!window.Captcha || !Captcha.voucher){ showGate('先把下面的拼图拖开'); return; }
   const u = document.getElementById('user').value.trim();
   const p = document.getElementById('pass').value;
   try {
     const r = await fetch('/api/login', {method:'POST', headers:{'Content-Type':'application/json'},
       body: JSON.stringify({username:u, password:p, captcha_token:Captcha.voucher})});
     const c = await r.json();
-    if(!r.ok){ showGate(c.detail || '登录没过'); return; }
+    if(!r.ok){
+      if(window.Captcha) Captcha.init();  /* 凭证用掉了, 换一张 */
+      showGate(c.detail || '登录没过'); return;
+    }
     TOKEN = c.token;
     sessionStorage.setItem('fc_token', TOKEN);
-    document.getElementById('gate').style.display='none';
-    showLoggedIn();
-    Captcha.init();
-  } catch(e){ showGate('服务没连上'); }
+    enterApp();
+  } catch(e){ showGate('服务没连上, 先启动后端服务'); }
 }
 function hdr(json){
   const h = json ? {'Content-Type':'application/json'} : {};
@@ -161,11 +210,9 @@ async function doLogout(){
   try { await fetch('/api/logout', {method:'POST', headers:hdr(false)}); } catch(e) {}
   TOKEN = '';
   sessionStorage.removeItem('fc_token');
-  document.getElementById('logout').style.display='none';
-  showGate('已经退出了');
-}
-function showLoggedIn(){
-  document.getElementById('logout').style.display='inline-block';
+  lockApp();
+  if(window.Captcha) Captcha.init();
+  showGate('已经退出了, 重新拖拼图登录');
 }
 async function loadConfig(){
   try {
@@ -173,13 +220,14 @@ async function loadConfig(){
     const e = document.getElementById('engine');
     e.textContent = c.engine || '本地规则';
     e.className = 'engine' + (c.llm_online ? '' : ' local');
-    if(TOKEN){ document.getElementById('gate').style.display='none'; showLoggedIn(); }
-  } catch(e) { showGate('服务没连上, 先启动后端服务'); }
+  } catch(e) { showGate('服务没连上, 先启动后端服务'); return; }
+  if(TOKEN){ enterApp(); } else { lockApp(); }
 }
 loadConfig();
 
-/* 加载中: 四张卡片先立起来, 圆点闪 = 专家在干活 */
+/* 加载中: 进度条跑起来 + 四张卡片先立起来, 圆点闪 = 专家在干活 */
 function showWorking(){
+  document.getElementById('workbar').style.display='block';
   const box = document.getElementById('agents');
   document.getElementById('err').style.display='none';
   box.style.display='grid';
@@ -243,6 +291,7 @@ function cardCost(c3){
 }
 
 function render(c){
+  document.getElementById('workbar').style.display='none';
   const p = c['货物画像'], d = c['决策卡'];
   const tags =
     (p.has_battery ? '<span class="tag t-bat">带电</span>' : '') +
@@ -267,6 +316,7 @@ function render(c){
 }
 
 function showErr(msg){
+  document.getElementById('workbar').style.display='none';
   const e = document.getElementById('err');
   e.style.display='block';
   e.innerHTML = msg;
@@ -288,12 +338,14 @@ async function decideFetch(url, body){
 }
 
 async function run(){
+  if(!TOKEN){ showGate('先登录再用'); return; }
   const q = document.getElementById('q').value.trim();
   if(!q){ alert('先把货描述一下'); return; }
   decideFetch('/api/decide', {method:'POST', headers:hdr(true), body: JSON.stringify({text:q})});
 }
 
 async function runFile(){
+  if(!TOKEN){ showGate('先登录再用'); return; }
   const f = document.getElementById('f').files[0];
   if(!f){ alert('先选一个报关资料: xlsx / pdf / csv / txt / 图片'); return; }
   if(f.size > 8*1024*1024){ alert('文件太大了, 最多 8MB'); return; }

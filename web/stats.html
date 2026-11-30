@@ -28,13 +28,17 @@
   tr:last-child td{border-bottom:none}
   .tag{display:inline-block;padding:2px 8px;border-radius:10px;font-size:11px}
   .tag.ai{background:#1f3a5f;color:var(--blue)} .tag.rule{background:#2d333b;color:var(--sub)}
-  .bar{height:7px;background:#21262d;border-radius:4px;overflow:hidden}
-  .bar i{display:block;height:100%;background:var(--acc)}
-  .lock{max-width:420px;margin:80px auto;text-align:center}
-  .lock input{width:100%;padding:12px;background:var(--panel);border:1px solid var(--line);
-              border-radius:8px;color:var(--txt);font-size:14px;margin:12px 0}
-  .lock button{width:100%;padding:12px;background:var(--blue);color:#fff;border:none;
-               border-radius:8px;font-size:14px;cursor:pointer}
+  .bar{height:16px;background:#21262d;border-radius:9px;overflow:hidden}
+  .bar i{display:block;height:100%;background:var(--acc);border-radius:9px}
+  .lock{max-width:520px;margin:64px auto;padding:34px 38px 30px;text-align:left;
+        background:linear-gradient(155deg,#1c2440 0%,#161b22 70%);
+        border:1px solid #3b4a7a;border-radius:20px;
+        box-shadow:0 24px 70px rgba(0,0,0,.5)}
+  .lock h1{font-size:24px}
+  .lock input{width:100%;padding:12px 14px;background:var(--panel);border:1px solid var(--line);
+              border-radius:10px;color:var(--txt);font-size:14px;margin:6px 0 12px}
+  .lock button{width:100%;padding:14px;background:var(--blue);color:#fff;border:none;
+               border-radius:10px;font-size:15px;font-weight:700;cursor:pointer}
   .err{color:var(--hot);font-size:13px;min-height:18px}
   a{color:var(--blue);text-decoration:none}
 </style>
@@ -42,9 +46,10 @@
 <body>
 <div id="lock" class="lock" style="display:none">
   <h1>履约罗盘 · 运行看板</h1>
-  <p class="sub">用现场账号登录查看</p>
+  <p class="sub">先拖开拼图, 再用现场账号登录查看</p>
   <input id="user" type="text" placeholder="账号 admin" onkeydown="if(event.key==='Enter')login()">
   <input id="pass" type="password" placeholder="密码" onkeydown="if(event.key==='Enter')login()">
+  <div id="puzzle-slot"></div>
   <div class="err" id="err"></div>
   <button onclick="login()">登录看板</button>
 </div>
@@ -89,6 +94,7 @@ async function doLogout(){
   document.getElementById('lock').style.display='block';
   document.getElementById('dash').style.display='none';
   document.getElementById('logout').style.display='none';
+  Captcha.init();  /* 退出后重新拖拼图 */
 }
 function showLogout(){ document.getElementById('logout').style.display='inline-block'; }
 async function login(){
@@ -101,9 +107,11 @@ async function login(){
     const r = await fetch('/api/login', {method:'POST', headers:{'Content-Type':'application/json'},
       body: JSON.stringify({username:u, password:p, captcha_token:Captcha.voucher})});
     const c = await r.json();
-    if(!r.ok){ document.getElementById('err').textContent = c.detail || '登录没过'; return; }
+    if(!r.ok){
+      Captcha.init();  /* 凭证用掉了, 换一张 */
+      document.getElementById('err').textContent = c.detail || '登录没过'; return;
+    }
     sessionStorage.setItem('fc_token', c.token);
-    Captcha.init();
     await load();
   } catch(e){ document.getElementById('err').textContent = '服务没连上, 先启动后端服务'; }
 }
@@ -119,9 +127,11 @@ async function load(){
     return;
   }
   if(r.status === 401){
-    document.getElementById('err').textContent = '登录过期了, 再登一次';
+    document.getElementById('err').textContent = '登录过期了, 重新拖拼图再登';
     document.getElementById('lock').style.display='block';
     document.getElementById('dash').style.display='none';
+    document.getElementById('logout').style.display='none';
+    Captcha.init();
     return;
   }
   const s = await r.json();
