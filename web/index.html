@@ -78,7 +78,7 @@
   .engine { font-size:12px; padding:5px 12px; border-radius:20px;
             background:#14331f; border:1px solid #27633a; color:#7ee2a8; }
   .engine.local { background:#332a14; border-color:#6b5420; color:#fbbf24; }
-  #gate { display:none; margin-bottom:18px; background:var(--panel); border:1px solid var(--line);
+  #gate { display:block; margin-bottom:18px; background:var(--panel); border:1px solid var(--line);
           border-radius:12px; padding:13px 18px; font-size:14px; color:var(--sub); }
   #gate input { padding:9px 13px; margin:0 10px; font-size:14px; color:var(--ink);
                 background:var(--panel2); border:1px solid var(--line); border-radius:8px; width:190px; }
@@ -156,8 +156,8 @@ async function loadConfig(){
     const e = document.getElementById('engine');
     e.textContent = c.engine || '本地规则';
     e.className = 'engine' + (c.llm_online ? '' : ' local');
-    if(c.need_login && !TOKEN) showGate('');
-  } catch(e) {}
+    if(TOKEN) document.getElementById('gate').style.display='none';
+  } catch(e) { showGate('服务没连上, 先启动后端服务'); }
 }
 loadConfig();
 
