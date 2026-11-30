@@ -1,22 +1,19 @@
 """
-演示现场的小门卫。
+演示现场的小门卫 —— 企业级版。
 
-五件事挡住白嫖：
-  0. 拼图: 登录前先把滑块拖到缺口, 挡脚本直接撞登录接口
-  1. 账号密码登录: admin / 演示密码, 登录换 token, 后面带 token 走
-  2. 限流: 单个 IP 一分钟有次数上限, 挡脚本狂刷
-  3. 预算: LLM 一天调用封顶, 超了自动退回本地规则, 页面照出结果不报错
-  4. 缓存: 同一个问题只问一次模型
+闸门：
+  0. 拼图: 本地出题, 缺口坐标只留服务端, 凭证绑定 IP + 一次性 + 90 秒过期
+  1. 登录: 密码哈希校验, 服务端会话, 连续失败锁定
+  2. 限流: 单 IP 每分钟滑动窗口
+  3. 预算: LLM 每日调用封顶, 超了降级本地规则
+  4. 缓存: 同输入只问一次模型
 
-全是内存态, 服务一重启归零 —— 正好, 一场演示一副干净牌。
-密码不写明文进仓库, 存的是 PBKDF2 哈希; 想换密码用 ADMIN_PASSWORD 环境变量。
-拼图也是本地生成的, 断网能用, 缺口 x 只留在服务端。
+安全事件全部写 src/audit.py 的 JSON Lines 日志。
+配置集中在 src/config.py, 生产缺配置直接拒绝启动。
 """
 import base64
 import hashlib
-import hmac
 import io
-import os
 import secrets
 import threading
 import time
@@ -24,20 +21,10 @@ from collections import defaultdict, deque
 
 from PIL import Image, ImageDraw
 
-ADMIN_USER = os.environ.get("ADMIN_USER", "admin").strip() or "admin"
-ADMIN_PASSWORD = os.environ.get("ADMIN_PASSWORD", "")
+from src import audit, config, session
 
-# 默认演示密码的哈希, 原文不进公开仓库。
-# 想换成自己的密码: 环境变量 ADMIN_PASSWORD=新密码, 不用动代码。
-_PW_SALT = "fc-demo-2026"
-_PW_HASH = "6101701a892b1831e6aa266f516191fb8372b21f9de813ff364b7f1691ecca5b"
-
-SESSION_SECRET = os.environ.get("SESSION_SECRET") or secrets.token_hex(32)
-SESSION_TTL = 8 * 3600  # 登录一次管 8 小时, 路演够了
-
-IP_LIMIT = int(os.environ.get("DEMO_IP_LIMIT", "8"))
-LLM_LIMIT = int(os.environ.get("LLM_DAILY_LIMIT", "60"))
-CAPTCHA_TTL = 300  # 拼图题 5 分钟过期
+CFG = config.Config()
+SESSION_TTL = CFG.session_max_hours * 3600
 MAX_TEXT = 2000
 MAX_FILE = 8 * 1024 * 1024
 
@@ -47,15 +34,16 @@ _day = time.strftime("%Y-%m-%d")
 _llm_used = 0
 _cache = {}
 CACHE_MAX = 500
-_captchas = {}   # id -> {"x": 缺口横坐标, "exp": 过期时间}
-_vouchers = {}   # 解锁凭证 -> 过期时间, 一次性
+_captchas = {}      # id -> {"x", "exp", "ip"}
+_vouchers = {}      # voucher -> {"exp", "ip"}
+_fails = defaultdict(lambda: {"n": 0, "until": 0.0})
+_captcha_hits = defaultdict(deque)
 
-PW, PH = 48, 48      # 拼图块大小
+PW, PH = 48, 48
 BG_W, BG_H = 300, 160
 
 
 def need_login():
-    """页面据此决定要不要把登录框亮出来。现在公网上跑一律要登录。"""
     return True
 
 
@@ -63,50 +51,86 @@ def need_captcha():
     return True
 
 
-def _password_ok(given):
-    given = given or ""
-    if ADMIN_PASSWORD:
-        return hmac.compare_digest(given, ADMIN_PASSWORD)
-    digest = hashlib.pbkdf2_hmac("sha256", given.encode("utf-8"),
-                                 _PW_SALT.encode("utf-8"), 120000).hex()
-    return hmac.compare_digest(digest, _PW_HASH)
+def password_ok(given: str) -> bool:
+    return config.verify_password(given, CFG.password_hash)
 
 
-def _sign(user):
-    exp = str(int(time.time()) + SESSION_TTL)
-    body = (user + "|" + exp).encode("utf-8")
-    sig = hmac.new(SESSION_SECRET.encode("utf-8"), body, hashlib.sha256).hexdigest()
-    return base64.urlsafe_b64encode(body + b"|" + sig.encode()).decode("ascii").rstrip("=")
+def _fails_key(ip: str, username: str) -> str:
+    return (ip or "unknown") + "|" + (username or "").strip().lower()
 
 
-def login(username, password, voucher=None):
-    """账号密码对了、拼图也解锁了, 才发 token。"""
-    if (username or "").strip() != ADMIN_USER:
-        return None
-    if not _password_ok(password):
-        return None
-    if need_captcha() and not captcha_use(voucher):
-        return None
-    return _sign(ADMIN_USER)
+def login_locked(ip: str, username: str) -> tuple:
+    """返回 (是否锁定, 剩余秒数)。"""
+    key = _fails_key(ip, username)
+    with _lock:
+        rec = _fails[key]
+        if rec["until"] > time.time():
+            return True, int(rec["until"] - time.time()) + 1
+        if rec["until"] and rec["until"] <= time.time():
+            # 锁到期, 计数归零重新来
+            rec["n"] = 0
+            rec["until"] = 0.0
+    return False, 0
 
 
-def session_ok(token):
-    """token 校验: 签名对 + 没过期。"""
-    if not token:
-        return False
-    try:
-        raw = base64.urlsafe_b64decode(token + "=" * (-len(token) % 4))
-        user, exp, sig = raw.decode("utf-8").split("|", 2)
-    except Exception:
-        return False
-    body = (user + "|" + exp).encode("utf-8")
-    expect = hmac.new(SESSION_SECRET.encode("utf-8"), body, hashlib.sha256).hexdigest()
-    if not hmac.compare_digest(sig, expect):
-        return False
-    try:
-        return user == ADMIN_USER and int(exp) > time.time()
-    except ValueError:
-        return False
+def _fail(ip: str, username: str, reason: str):
+    key = _fails_key(ip, username)
+    with _lock:
+        rec = _fails[key]
+        rec["n"] += 1
+        if rec["n"] >= CFG.login_max_fail:
+            rec["until"] = time.time() + CFG.login_lock_min * 60
+            rec["n"] = 0
+            locked = True
+        else:
+            locked = False
+        n = rec["n"]
+    audit.log("login", result="fail", ip=ip, user=username,
+              reason=reason, fail_count=n, locked=locked)
+    return locked
+
+
+def _reset_fails(ip: str, username: str):
+    with _lock:
+        _fails.pop(_fails_key(ip, username), None)
+
+
+def login(username: str, password: str, voucher: str = None,
+          ip: str = "", captcha_required: bool = True) -> tuple:
+    """
+    返回 (token, 错误提示)。token 为 None 时看 err 给前端说什么。
+    顺序：锁定检查 -> 账号密码 -> 拼图凭证 -> 发会话。
+    """
+    username = (username or "").strip()
+    ip = ip or "unknown"
+
+    locked, left = login_locked(ip, username)
+    if locked:
+        return None, f"试错了太多次, {left} 秒后再来"
+
+    if username != CFG.admin_user or not password_ok(password):
+        _fail(ip, username, "bad_credentials")
+        return None, "账号或密码不对"
+
+    if captcha_required:
+        if not captcha_use(voucher, ip):
+            _fail(ip, username, "bad_captcha")
+            return None, "先拖开拼图"
+
+    _reset_fails(ip, username)
+    token = session.issue(CFG.admin_user, ip, CFG)
+    audit.log("login", result="ok", ip=ip, user=username, token=token)
+    return token, ""
+
+
+def logout(token: str, ip: str = "") -> bool:
+    ok = session.revoke(token)
+    audit.log("logout", result="ok" if ok else "fail", ip=ip, token=token)
+    return ok
+
+
+def session_ok(token: str) -> bool:
+    return session.resolve(token, CFG) is not None
 
 
 def _png(img):
@@ -122,12 +146,25 @@ def _clean_locked():
         if _captchas[k]["exp"] <= now:
             _captchas.pop(k, None)
     for k in list(_vouchers):
-        if _vouchers[k] <= now:
+        if _vouchers[k]["exp"] <= now:
             _vouchers.pop(k, None)
 
 
-def captcha_new():
-    """出一道滑块拼图。缺口横坐标只留服务端, 前端拿到的是图和块。"""
+def captcha_allowed(ip: str) -> bool:
+    """出题也限流, 防止脚本无限拉图。"""
+    now = time.time()
+    with _lock:
+        q = _captcha_hits[ip or "unknown"]
+        while q and now - q[0] > 60:
+            q.popleft()
+        if len(q) >= CFG.captcha_ip_limit:
+            return False
+        q.append(now)
+        return True
+
+
+def captcha_new(ip: str = "") -> dict:
+    """出一道滑块拼图。缺口横坐标只留服务端, 凭证后面绑同一个 IP。"""
     x = 24 + secrets.randbelow(BG_W - PW - 48)
     y = 14 + secrets.randbelow(BG_H - PH - 28)
 
@@ -137,14 +174,13 @@ def captcha_new():
         t = row / BG_H
         d.line((0, row, BG_W, row),
                fill=(int(26 + 38 * t), int(50 + 52 * t), int(94 + 68 * t)))
-    # 随机圆点和斜线, 让缺口不那么好认
-    for _ in range(7):
+    for _ in range(9):
         cx, cy = secrets.randbelow(BG_W), secrets.randbelow(BG_H)
         r = 8 + secrets.randbelow(24)
         col = (70 + secrets.randbelow(55), 90 + secrets.randbelow(60),
                120 + secrets.randbelow(70))
         d.ellipse((cx - r, cy - r, cx + r, cy + r), fill=col)
-    for _ in range(4):
+    for _ in range(5):
         x1, y1 = secrets.randbelow(BG_W), secrets.randbelow(BG_H)
         d.line((x1, y1, min(BG_W, x1 + 40 + secrets.randbelow(80)),
                 min(BG_H, y1 + secrets.randbelow(40))),
@@ -157,57 +193,68 @@ def captcha_new():
     d.rounded_rectangle((x, y, x + PW, y + PH), radius=9,
                         fill=(11, 17, 31), outline=(240, 246, 255), width=2)
 
-    cid = secrets.token_hex(12)
+    cid = secrets.token_hex(16)
     with _lock:
         _clean_locked()
-        _captchas[cid] = {"x": x, "exp": time.time() + CAPTCHA_TTL}
+        _captchas[cid] = {"x": x, "exp": time.time() + CFG.captcha_ttl, "ip": ip or "unknown"}
     return {
         "id": cid, "bg": _png(base), "piece": _png(piece),
-        "y": y, "w": BG_W, "piece_w": PW, "ttl": CAPTCHA_TTL,
+        "y": y, "w": BG_W, "piece_w": PW, "ttl": CFG.captcha_ttl,
     }
 
 
-def captcha_verify(cid, x):
-    """拖对了发一次性凭证。题目不管对错都作废, 挡暴力试。"""
+def captcha_verify(cid: str, x, ip: str = "") -> tuple:
+    """拖对了发凭证。题目不管对错都作废, 凭证绑 IP。"""
     try:
         x = int(x)
     except (TypeError, ValueError):
         x = -9999
+    ip = ip or "unknown"
     with _lock:
         _clean_locked()
         chal = _captchas.pop(cid, None)
-    if not chal or abs(x - chal["x"]) > 10:
-        return None
+    if not chal or abs(x - chal["x"]) > 8:
+        audit.log("captcha", result="fail", ip=ip, captcha=cid)
+        return None, "没对上, 再来一张"
+    if chal["ip"] != ip:
+        audit.log("captcha", result="denied", ip=ip, captcha=cid,
+                  reason="ip_mismatch")
+        return None, "这张图不是给你的, 重新出题"
+
     voucher = secrets.token_urlsafe(24)
     with _lock:
-        _vouchers[voucher] = time.time() + CAPTCHA_TTL
-    return voucher
+        _vouchers[voucher] = {"exp": time.time() + CFG.captcha_ttl, "ip": ip}
+    audit.log("captcha", result="ok", ip=ip, captcha=cid)
+    return voucher, ""
 
 
-def captcha_use(voucher):
-    """登录时用掉凭证, 一次性的。"""
+def captcha_use(voucher: str, ip: str = "") -> bool:
+    """登录时用掉凭证。一次性 + 必须同 IP。"""
     if not voucher:
         return False
+    ip = ip or "unknown"
     with _lock:
-        exp = _vouchers.pop(voucher, None)
-    return bool(exp and exp > time.time())
+        rec = _vouchers.pop(voucher, None)
+    if not rec or rec["exp"] <= time.time() or rec["ip"] != ip:
+        return False
+    return True
 
 
-def allow_request(ip):
-    """一分钟滑动窗口, 返回 (过不过, 提示)。"""
+def allow_request(ip: str) -> tuple:
+    """一分钟滑动窗口。"""
     now = time.time()
     with _lock:
         q = _hits[ip or "unknown"]
         while q and now - q[0] > 60:
             q.popleft()
-        if len(q) >= IP_LIMIT:
+        if len(q) >= CFG.ip_limit:
+            audit.log("rate_limit", result="denied", ip=ip)
             return False, "手别太快, 歇几秒再试"
         q.append(now)
         return True, ""
 
 
 def _roll_day():
-    """只在拿锁的情况下调。"""
     global _day, _llm_used, _cache
     today = time.strftime("%Y-%m-%d")
     if today != _day:
@@ -216,12 +263,11 @@ def _roll_day():
         _cache.clear()
 
 
-def take_llm_slot():
-    """给模型调用发号。没号就 False, 上层自己走规则兜底。"""
+def take_llm_slot() -> bool:
     global _llm_used
     with _lock:
         _roll_day()
-        if _llm_used >= LLM_LIMIT:
+        if _llm_used >= CFG.llm_limit:
             return False
         _llm_used += 1
         return True
@@ -244,11 +290,12 @@ def cache_set(key, value):
         _cache[key] = value
 
 
-def usage():
+def usage() -> dict:
     with _lock:
         _roll_day()
         return {
             "llm_used": _llm_used,
-            "llm_limit": LLM_LIMIT,
+            "llm_limit": CFG.llm_limit,
             "cache_size": len(_cache),
+            "active_sessions": session.count_active(),
         }

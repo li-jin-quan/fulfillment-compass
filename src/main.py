@@ -10,7 +10,9 @@
     LLM_API_KEY / LLM_BASE_URL(默认 deepseek) / LLM_MODEL
   不配也能跑, 自动走规则兜底。
 
-  网页版要先登录: admin / 现场演示密码。登录换 token, 前端带 token 调接口。
+  网页版要先登录: admin / 现场演示密码。登录换服务端会话 token。
+  生产环境启动前必须配 ADMIN_PASSWORD_HASH 和 SESSION_SECRET, 否则拒绝启动。
+  生成密码哈希: python -m src.config --hash "你的密码"
 """
 import sys
 import os
@@ -116,40 +118,71 @@ if __name__ == "__main__":
         card = decide(text)
     print(_fmt(card))
 else:
+    from src import config as _cfgmod  # 配置校验要在 try 外, 否则 except 引用不到
+
     try:
+        import uuid
         from fastapi import FastAPI, Request, Header, UploadFile
         from fastapi.responses import FileResponse, JSONResponse
-        from src import guard, llm_client, store
+        from src import audit, config, guard, llm_client, session, store
+
+        CFG = config.Config()
 
         app = FastAPI(title="履约罗盘", description="跨境履约参谋")
         ROOT_WEB = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
                                 "web")
         WEB = os.path.join(ROOT_WEB, "index.html")
-        store.init_db()  # 启动即建表, 幂等
+        store.init_db()
+        session.init_db()
+        session.cleanup()
 
-        def _gate(request, session):
-            """登录 token + 限流。过不了就挡下来, 过得了返回 None。"""
-            if not guard.session_ok(session):
+        @app.middleware("http")
+        async def security_headers(request: Request, call_next):
+            """每个响应都带安全头 + 请求 ID, 排查时按 ID 捞审计日志。"""
+            rid = request.headers.get("x-request-id") or uuid.uuid4().hex[:16]
+            request.state.request_id = rid
+            response = await call_next(request)
+            response.headers["X-Request-ID"] = rid
+            response.headers["X-Content-Type-Options"] = "nosniff"
+            response.headers["X-Frame-Options"] = "DENY"
+            response.headers["Referrer-Policy"] = "no-referrer"
+            response.headers["Permissions-Policy"] = "geolocation=(), microphone=(), camera=()"
+            csp = ("default-src 'self'; img-src 'self' data:; "
+                   "script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; "
+                   "connect-src 'self'; frame-ancestors 'none'; base-uri 'self'")
+            response.headers["Content-Security-Policy"] = csp
+            if CFG.production:
+                response.headers["Strict-Transport-Security"] = (
+                    "max-age=31536000; includeSubDomains")
+                response.headers["Cache-Control"] = "no-store"
+            return response
+
+        def client_ip(request: Request) -> str:
+            # 不信任 X-Forwarded-For, 除非明确知道前面有自己配的反代。
+            # 单机路演和 docker 直连都拿 client.host 就行。
+            return request.client.host if request.client else "unknown"
+
+        def _gate(request, token):
+            """会话 + 限流。过不了挡下来, 过得了返回 None。"""
+            if not guard.session_ok(token):
+                audit.log("auth_denied", result="denied", ip=client_ip(request),
+                          path=request.url.path, request_id=request.state.request_id)
                 return JSONResponse({"detail": "先登录, 账号密码找现场工作人员要"}, status_code=401)
-            ip = request.client.host if request.client else "unknown"
-            ok, msg = guard.allow_request(ip)
+            ok, msg = guard.allow_request(client_ip(request))
             if not ok:
                 return JSONResponse({"detail": msg}, status_code=429)
             return None
 
         @app.get("/")
         def index():
-            """页面和接口同一个服务, 浏览器直接开这个地址就行。"""
             return FileResponse(WEB)
 
         @app.get("/stats")
         def stats_page():
-            """运行看板页面。"""
             return FileResponse(os.path.join(ROOT_WEB, "stats.html"))
 
         @app.get("/captcha.js")
         def captcha_js():
-            """两个页面共用的拼图交互, 放在服务端一起发。"""
             return FileResponse(os.path.join(ROOT_WEB, "captcha.js"),
                                 media_type="application/javascript")
 
@@ -167,30 +200,41 @@ else:
             }
 
         @app.get("/api/captcha")
-        def api_captcha():
-            """出一道拼图。缺口坐标只在服务端, 不返回给前端。"""
-            return guard.captcha_new()
+        def api_captcha(request: Request):
+            ip = client_ip(request)
+            if not guard.captcha_allowed(ip):
+                audit.log("captcha", result="denied", ip=ip, reason="too_many")
+                return JSONResponse({"detail": "出题太快了, 歇几秒"}, status_code=429)
+            return guard.captcha_new(ip)
 
         @app.post("/api/captcha/verify")
-        def api_captcha_verify(payload: dict):
-            """拖动结束调这里。对了发一次性凭证, 题目不管对错都作废。"""
-            voucher = guard.captcha_verify(payload.get("id"), payload.get("x"))
+        def api_captcha_verify(payload: dict, request: Request):
+            voucher, err = guard.captcha_verify(
+                payload.get("id"), payload.get("x"), client_ip(request))
             if not voucher:
-                return JSONResponse({"detail": "没对上, 再来一张"}, status_code=400)
-            return {"voucher": voucher}
+                return JSONResponse({"detail": err}, status_code=400)
+            return {"voucher": voucher, "expires_in": CFG.captcha_ttl}
 
         @app.post("/api/login")
         def api_login(payload: dict, request: Request):
-            """拼图解锁 + 账号密码换 token。登录也算一次请求, 顺手挡爆破。"""
-            ip = request.client.host if request.client else "unknown"
+            ip = client_ip(request)
             ok, msg = guard.allow_request(ip)
             if not ok:
                 return JSONResponse({"detail": msg}, status_code=429)
-            token = guard.login(payload.get("username"), payload.get("password"),
-                                payload.get("captcha_token"))
+            token, err = guard.login(
+                payload.get("username"), payload.get("password"),
+                payload.get("captcha_token"), ip)
             if not token:
-                return JSONResponse({"detail": "先拖开拼图, 账号密码也要对"}, status_code=401)
+                return JSONResponse({"detail": err}, status_code=401)
             return {"token": token, "expires_in": guard.SESSION_TTL}
+
+        @app.post("/api/logout")
+        def api_logout(request: Request, x_session: str = Header(default="")):
+            ip = client_ip(request)
+            ok = guard.logout(x_session, ip)
+            if not ok:
+                return JSONResponse({"detail": "会话已经失效了"}, status_code=401)
+            return {"status": "ok"}
 
         @app.post("/api/decide")
         def api_decide(payload: dict, request: Request, x_session: str = Header(default="")):
@@ -205,11 +249,12 @@ else:
             t0 = time.time()
             card = decide(text)
             store.record({"text": text}, card, int((time.time() - t0) * 1000), source="text")
+            audit.log("decision", result="ok", ip=client_ip(request), source="text",
+                      request_id=request.state.request_id)
             return card
 
         @app.post("/api/decide-file")
         async def api_decide_file(f: UploadFile, request: Request, x_session: str = Header(default="")):
-            """报关文件直接丢进来, 存临时文件走同一套导入。"""
             blocked = _gate(request, x_session)
             if blocked:
                 return blocked
@@ -229,13 +274,14 @@ else:
                 card = decide("", profile=profile)
                 store.record({"file": f.filename or "upload"}, card,
                              int((time.time() - t0) * 1000), source="file")
+                audit.log("decision", result="ok", ip=client_ip(request), source="file",
+                          request_id=request.state.request_id)
                 return card
             finally:
                 os.unlink(tmp.name)
 
         @app.get("/api/stats")
         def api_stats(request: Request, x_session: str = Header(default="")):
-            """运行看板：调用量 / 成功率 / 引擎占比 / 最近记录。要登录。"""
             blocked = _gate(request, x_session)
             if blocked:
                 return blocked
@@ -246,6 +292,18 @@ else:
         @app.get("/api/health")
         def health():
             return {"status": "ok", "service": "fulfillment-compass",
+                    "env": CFG.env,
                     "decisions": store.stats()["total"]}
+
+        @app.get("/api/audit")
+        def api_audit(request: Request, x_session: str = Header(default=""), n: int = 20):
+            """最近 n 条安全审计。只有登录后能看。"""
+            blocked = _gate(request, x_session)
+            if blocked:
+                return blocked
+            return {"events": audit.tail(min(max(n, 1), 200))}
+    except _cfgmod.ConfigError as e:
+        app = None
+        print(f"[配置错误] {e}", file=sys.stderr)
     except ImportError:
         app = None  # fastapi 未安装时只保留 CLI

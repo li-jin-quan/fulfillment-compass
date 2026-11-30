@@ -13,6 +13,8 @@
   .wrap{max-width:1080px;margin:0 auto;padding:32px 20px}
   h1{font-size:22px;margin:0 0 4px}
   .sub{color:var(--sub);font-size:13px;margin-bottom:24px}
+  .logout{font-size:12px;padding:5px 12px;border-radius:20px;background:var(--panel);
+          border:1px solid var(--line);color:var(--sub);cursor:pointer;display:none}
   .cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:14px;margin-bottom:24px}
   .card{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:18px}
   .card .k{color:var(--sub);font-size:12px;margin-bottom:8px}
@@ -49,7 +51,8 @@
 
 <div id="dash" class="wrap" style="display:none">
   <h1>履约罗盘 · 运行看板</h1>
-  <div class="sub">实时数据来自 /api/stats · <a href="/">← 回到决策页</a></div>
+  <div class="sub">实时数据来自 /api/stats · <a href="/">← 回到决策页</a>
+    <button class="logout" id="logout" onclick="doLogout()">退出登录</button></div>
 
   <div class="cards">
     <div class="card"><div class="k">总决策数</div><div class="v b" id="s-total">-</div></div>
@@ -80,6 +83,14 @@
 <script src="/captcha.js"></script>
 <script>
 function token(){ return sessionStorage.getItem('fc_token') || ''; }
+async function doLogout(){
+  try { await fetch('/api/logout', {method:'POST', headers:{'X-Session':token()}}); } catch(e) {}
+  sessionStorage.removeItem('fc_token');
+  document.getElementById('lock').style.display='block';
+  document.getElementById('dash').style.display='none';
+  document.getElementById('logout').style.display='none';
+}
+function showLogout(){ document.getElementById('logout').style.display='inline-block'; }
 async function login(){
   if(!window.Captcha || !Captcha.voucher){
     document.getElementById('err').textContent = '先把上面的拼图拖开'; return;
@@ -116,6 +127,7 @@ async function load(){
   const s = await r.json();
   document.getElementById('lock').style.display='none';
   document.getElementById('dash').style.display='block';
+  showLogout();
 
   document.getElementById('s-total').textContent = s.total;
   document.getElementById('s-ok').textContent = s.total ? Math.round(s.ok/s.total*100)+'%' : '-';

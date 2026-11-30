@@ -13,7 +13,7 @@
 
 登录前先把滑块拼图拖开，拖对了才让输账号密码；拼图凭证一次性的，用掉就作废。代码里不写密码明文，只存哈希，所以文档里也不贴。输一次换 token，存在当前浏览器标签页，关掉标签页就得重新登。看板 `/stats` 用同一套账号密码，不用另设。
 
-要换成自己的密码，起服务时加 `ADMIN_PASSWORD=新密码` 就行，不用改代码。这个密码别往外部群里发。
+要换成自己的密码，用 `python -m src.config --hash "新密码"` 生成哈希，填进 `ADMIN_PASSWORD_HASH`。这个密码别往外部群里发。登出按钮在右上角，点了会话立刻作废。
 
 ## 三种演示方式（按稳的程度排）
 
@@ -45,17 +45,20 @@ uvicorn src.main:app --host 0.0.0.0 --port 8000
 
 ## token 会不会被刷爆
 
-五道闸门，都在 `src/guard.py`，全是内存态，服务一重启归零 —— 一场演示一副干净牌。
+闸门集中在 `src/guard.py`。 limiter / 预算 / 缓存是内存态，重启归零 —— 一场演示一副干净牌；会话和审计落 SQLite，重启还在。
 
 | 闸门 | 默认 | 环境变量 | 挡什么 |
 |---|---|---|---|
-| 滑块拼图 | 拖对缺口才放行 | 无 | 脚本直接撞登录接口 |
-| 登录门 | admin / 现场密码 | `ADMIN_USER` / `ADMIN_PASSWORD` | 链接被转到群里乱传 |
+| 滑块拼图 | 一次性凭证绑 IP、90 秒过期 | `CAPTCHA_TTL` | 脚本直接撞登录接口 |
+| 登录锁定 | 连错 5 次锁 15 分钟 | `LOGIN_MAX_FAIL` / `LOGIN_LOCK_MIN` | 猜密码 |
+| 登录门 | admin / 现场密码，哈希校验 | `ADMIN_USER` / `ADMIN_PASSWORD_HASH` | 链接被转到群里乱传 |
+| 服务端会话 | 只存 token 哈希，可登出撤销 | `SESSION_IDLE_MIN` / `SESSION_MAX_HOURS` | token 泄露后没法收回来 |
 | IP 限流 | 8 次/分钟 | `DEMO_IP_LIMIT` | 脚本狂点 |
 | 每日预算 | 60 次 LLM 调用 | `LLM_DAILY_LIMIT` | token 烧穿 |
 | 结果缓存 | 同输入只问一次 | 无 | 重复演示重复扣钱 |
+| 审计留痕 | JSON Lines 写 `data/audit.log` | `AUDIT_LOG` | 出事查不到谁干的 |
 
-拼图是本地生成的，断网也能出图；缺口横坐标只留在服务端，前端拿不到答案。题目和解锁凭证都是一次性的，5 分钟过期。登录失败也算一次 IP 请求，连着猜密码会被限流挡住。再加两个硬上限：文本 2000 字，文件 8MB。
+拼图是本地生成的，断网也能出图；缺口横坐标只留在服务端，前端拿不到答案，凭证必须同 IP 用。每次响应都带安全头（CSP / nosniff / 禁止 iframe）和请求 ID，出问题按 ID 捞审计日志。再加两个硬上限：文本 2000 字，文件 8MB。
 
 **预算用完不报错**，自动切回本地规则，页面照出决策卡，右上角标签从「AI 在线」变成「本地规则」。评委看到的是产品降级，不是 500 错误页。
 
@@ -64,9 +67,15 @@ uvicorn src.main:app --host 0.0.0.0 --port 8000
 ## 环境变量一览
 
 ```bash
+APP_ENV              # demo（默认，可用内置密码）或 production（缺密钥直接拒启）
 ADMIN_USER           # 登录账号，默认 admin
-ADMIN_PASSWORD       # 不填 = 用内置现场演示密码；填了就换成自己的
-SESSION_SECRET       # 会话签名密钥，不填 = 每次启动随机，重启后重新登录
+ADMIN_PASSWORD_HASH  # python -m src.config --hash "密码" 生成；不填 = 内置演示密码
+SESSION_SECRET       # 生产必填且 >= 32 字符；不填 = 每次启动随机
+SESSION_IDLE_MIN     # 闲置多少分钟失效，默认 30
+SESSION_MAX_HOURS    # 会话绝对有效期小时，默认 8
+LOGIN_MAX_FAIL       # 连错几次锁定，默认 5
+LOGIN_LOCK_MIN       # 锁定时长分钟，默认 15
+CAPTCHA_TTL          # 拼图凭证有效期秒，默认 90
 DEMO_IP_LIMIT        # 每 IP 每分钟次数，默认 8
 LLM_DAILY_LIMIT      # 每天最多调几次模型，默认 60
 LLM_API_KEY          # 不填 = 本地规则模式（演示推荐不填）

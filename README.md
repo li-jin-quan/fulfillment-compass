@@ -38,8 +38,12 @@ Read in this order. Each step builds on the last one.
 5. `src/cost_engine.py` - landed cost. Pure math, no LLM.
 6. `src/agents/ops_agent.py` - restock amount and FX window.
 7. `src/agents/doc_agent.py` - xlsx / pdf / csv / txt / image import.
-8. `src/guard.py` - demo safety: slide puzzle, login token, IP rate limit, daily budget, cache.
-9. `web/index.html` - four agent cards. One file, no build step.
+8. `src/config.py` - startup validation. Production refuses to boot without a
+   password hash and a session secret.
+9. `src/guard.py` - the gate: slide puzzle, login lock, rate limit, LLM budget, cache.
+10. `src/session.py` and `src/audit.py` - server-side sessions you can revoke,
+    plus JSON Lines security audit.
+11. `web/index.html` - four agent cards. One file, no build step.
 
 One rule to keep in mind: language understanding goes to the LLM. Money math
 stays in code. If the LLM fails, the card still comes out from local rules.
@@ -51,7 +55,7 @@ python tests/test_pipeline.py
 python tests/test_api.py
 ```
 
-40 pipeline checks + 29 API checks. No API key needed. The image test uses a mock.
+40 pipeline checks + 47 API checks. No API key needed. The image test uses a mock.
 
 ## Demo safety
 
