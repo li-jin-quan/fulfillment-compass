@@ -77,17 +77,22 @@
   </div>
 </div>
 
+<script src="/captcha.js"></script>
 <script>
 function token(){ return sessionStorage.getItem('fc_token') || ''; }
 async function login(){
+  if(!window.Captcha || !Captcha.voucher){
+    document.getElementById('err').textContent = '先把上面的拼图拖开'; return;
+  }
   const u = document.getElementById('user').value.trim();
   const p = document.getElementById('pass').value;
   try {
     const r = await fetch('/api/login', {method:'POST', headers:{'Content-Type':'application/json'},
-      body: JSON.stringify({username:u, password:p})});
+      body: JSON.stringify({username:u, password:p, captcha_token:Captcha.voucher})});
     const c = await r.json();
     if(!r.ok){ document.getElementById('err').textContent = c.detail || '登录没过'; return; }
     sessionStorage.setItem('fc_token', c.token);
+    Captcha.init();
     await load();
   } catch(e){ document.getElementById('err').textContent = '服务没连上, 先启动后端服务'; }
 }

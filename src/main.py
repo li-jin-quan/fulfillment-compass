@@ -122,8 +122,9 @@ else:
         from src import guard, llm_client, store
 
         app = FastAPI(title="履约罗盘", description="跨境履约参谋")
-        WEB = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-                           "web", "index.html")
+        ROOT_WEB = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                                "web")
+        WEB = os.path.join(ROOT_WEB, "index.html")
         store.init_db()  # 启动即建表, 幂等
 
         def _gate(request, session):
@@ -144,9 +145,13 @@ else:
         @app.get("/stats")
         def stats_page():
             """运行看板页面。"""
-            return FileResponse(os.path.join(
-                os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-                "web", "stats.html"))
+            return FileResponse(os.path.join(ROOT_WEB, "stats.html"))
+
+        @app.get("/captcha.js")
+        def captcha_js():
+            """两个页面共用的拼图交互, 放在服务端一起发。"""
+            return FileResponse(os.path.join(ROOT_WEB, "captcha.js"),
+                                media_type="application/javascript")
 
         @app.get("/api/config")
         def api_config():
@@ -154,22 +159,37 @@ else:
             online = llm_client.enabled()
             return {
                 "need_login": guard.need_login(),
+                "need_captcha": guard.need_captcha(),
                 "engine": "AI 在线" if online else "本地规则",
                 "llm_online": online,
                 "llm_used": u["llm_used"],
                 "llm_limit": u["llm_limit"],
             }
 
+        @app.get("/api/captcha")
+        def api_captcha():
+            """出一道拼图。缺口坐标只在服务端, 不返回给前端。"""
+            return guard.captcha_new()
+
+        @app.post("/api/captcha/verify")
+        def api_captcha_verify(payload: dict):
+            """拖动结束调这里。对了发一次性凭证, 题目不管对错都作废。"""
+            voucher = guard.captcha_verify(payload.get("id"), payload.get("x"))
+            if not voucher:
+                return JSONResponse({"detail": "没对上, 再来一张"}, status_code=400)
+            return {"voucher": voucher}
+
         @app.post("/api/login")
         def api_login(payload: dict, request: Request):
-            """账号密码换 token。登录也算一次请求, 顺手挡一下爆破。"""
+            """拼图解锁 + 账号密码换 token。登录也算一次请求, 顺手挡爆破。"""
             ip = request.client.host if request.client else "unknown"
             ok, msg = guard.allow_request(ip)
             if not ok:
                 return JSONResponse({"detail": msg}, status_code=429)
-            token = guard.login(payload.get("username"), payload.get("password"))
+            token = guard.login(payload.get("username"), payload.get("password"),
+                                payload.get("captcha_token"))
             if not token:
-                return JSONResponse({"detail": "账号或密码不对"}, status_code=401)
+                return JSONResponse({"detail": "先拖开拼图, 账号密码也要对"}, status_code=401)
             return {"token": token, "expires_in": guard.SESSION_TTL}
 
         @app.post("/api/decide")

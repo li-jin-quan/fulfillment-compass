@@ -27,7 +27,7 @@ from fastapi.testclient import TestClient
 
 # main.py 的 else 分支才建 app —— import 时会走 else (因为不是 __main__)
 from src.main import app
-from src import store
+from src import store, guard
 
 client = TestClient(app)
 passed = failed = 0
@@ -52,19 +52,42 @@ r = client.get("/api/config")
 check("配置接口返回引擎状态", r.status_code == 200 and "engine" in r.json())
 check("配置接口告知要登录", r.json().get("need_login") is True)
 
-print("[2] 账号密码登录")
+print("[2] 拼图 + 账号密码登录")
+def solve():
+    """测试里直接读服务端存的缺口坐标, 模拟人拖对了。"""
+    cap = client.get("/api/captcha").json()
+    x = guard._captchas[cap["id"]]["x"]
+    r = client.post("/api/captcha/verify", json={"id": cap["id"], "x": x})
+    return r.json()["voucher"]
+
 r = client.post("/api/decide", json={"text": "100件口红 发德国"})
 check("无 token 401", r.status_code == 401, str(r.status_code))
 r = client.post("/api/decide", json={"text": "100件口红 发德国"},
                 headers={"X-Session": "fake.token.here"})
 check("假 token 401", r.status_code == 401, str(r.status_code))
-r = client.post("/api/login", json={"username": "root", "password": "你的使用密码123"})
-check("错账号 401", r.status_code == 401, str(r.status_code))
-r = client.post("/api/login", json={"username": "admin", "password": "wrong"})
-check("错密码 401", r.status_code == 401, str(r.status_code))
+cap = client.get("/api/captcha").json()
+check("出题带图和块", all(k in cap for k in ("id", "bg", "piece", "y")))
+check("缺口坐标不回前端", "x" not in cap)
 r = client.post("/api/login", json={"username": "admin", "password": "你的使用密码123"})
+check("没解拼图登录 401", r.status_code == 401, str(r.status_code))
+r = client.post("/api/captcha/verify", json={"id": cap["id"], "x": 0})
+check("拼图拖错 400", r.status_code == 400, str(r.status_code))
+v = solve()
+r = client.post("/api/login", json={"username": "root", "password": "你的使用密码123",
+                                    "captcha_token": v})
+check("错账号 401", r.status_code == 401, str(r.status_code))
+v = solve()
+r = client.post("/api/login", json={"username": "admin", "password": "wrong",
+                                    "captcha_token": v})
+check("错密码 401", r.status_code == 401, str(r.status_code))
+v = solve()
+r = client.post("/api/login", json={"username": "admin", "password": "你的使用密码123",
+                                    "captcha_token": v})
 check("正确账号密码 200", r.status_code == 200, str(r.status_code))
 TOKEN = r.json().get("token", "") if r.status_code == 200 else ""
+r = client.post("/api/login", json={"username": "admin", "password": "你的使用密码123",
+                                    "captcha_token": v})
+check("凭证一次性 401", r.status_code == 401, str(r.status_code))
 check("登录返回 token", bool(TOKEN) and len(TOKEN) > 20)
 PASS = {"X-Session": TOKEN}
 r = client.get("/api/stats", headers=PASS)

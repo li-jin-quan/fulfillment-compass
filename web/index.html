@@ -114,6 +114,7 @@
   <div id="err" class="errbox"></div>
   <div class="honest" id="honest" style="display:none"></div>
 
+<script src="/captcha.js"></script>
 <script>
 const CARDS = [
   { ac:'var(--c-channel)', name:'渠道 Agent', role:'选路线 · 带电硬过滤', key:'①渠道选型' },
@@ -133,16 +134,18 @@ function showGate(msg){
   document.getElementById('loginerr').textContent = msg || '';
 }
 async function login(){
+  if(!window.Captcha || !Captcha.voucher){ showGate('先把上面的拼图拖开'); return; }
   const u = document.getElementById('user').value.trim();
   const p = document.getElementById('pass').value;
   try {
     const r = await fetch('/api/login', {method:'POST', headers:{'Content-Type':'application/json'},
-      body: JSON.stringify({username:u, password:p})});
+      body: JSON.stringify({username:u, password:p, captcha_token:Captcha.voucher})});
     const c = await r.json();
     if(!r.ok){ showGate(c.detail || '登录没过'); return; }
     TOKEN = c.token;
     sessionStorage.setItem('fc_token', TOKEN);
     document.getElementById('gate').style.display='none';
+    Captcha.init();
   } catch(e){ showGate('服务没连上'); }
 }
 function hdr(json){

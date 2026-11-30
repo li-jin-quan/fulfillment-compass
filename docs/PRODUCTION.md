@@ -9,15 +9,16 @@
 
 | 块 | 内容 | 文件 |
 |---|---|---|
+| 滑块拼图 | 登录前拖对缺口才发一次性凭证，缺口坐标只在服务端 | `src/guard.py` + `/api/captcha` |
 | 登录门 | admin 账号密码换 token，后续请求验 token，密码只存哈希 | `src/guard.py` + `POST /api/login` |
 | 决策落库 | 每次调用写 SQLite，记输入/品类/HS/引擎/耗时/成功，历史不丢 | `src/store.py` |
 | 运行看板 | 总调用数、成功率、AI/规则占比、平均耗时、LLM 用量、最近10次 | `/api/stats` + `/stats` 页面 |
 | 健康检查 | `/api/health` 带决策计数，挂监控用 | `src/main.py` |
-| API 测试 | 24 项：登录/token/限流/落库/看板/文件上传/超长输入 | `tests/test_api.py` |
+| API 测试 | 29 项：拼图/登录/token/限流/落库/看板/文件上传/超长输入 | `tests/test_api.py` |
 | 容器化 | Dockerfile + docker-compose + nginx 反代样例 | 根目录 |
 | 配置 | `.env.example` 集中管理账号/限额/LLM key | 根目录 |
 
-**测试**：pipeline 40 项 + API 24 项 = **64 项全绿**。
+**测试**：pipeline 40 项 + API 29 项 = **69 项全绿**。
 
 ---
 

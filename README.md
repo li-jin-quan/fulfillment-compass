@@ -14,8 +14,9 @@ uvicorn src.main:app --host 127.0.0.1 --port 8000
 ```
 
 Open `http://127.0.0.1:8000`. The page and the API run in the same process.
-Sign in with `admin` and the on-site password (see `docs/DEMO.md`). The token
-stays in the browser tab. `/stats` uses the same account.
+Drag the slide puzzle into place, then sign in with `admin` and the on-site
+password (see `docs/DEMO.md`). The token stays in the browser tab. `/stats`
+uses the same gate.
 No API key needed. It runs on local rules.
 
 Command line works too:
@@ -37,7 +38,7 @@ Read in this order. Each step builds on the last one.
 5. `src/cost_engine.py` - landed cost. Pure math, no LLM.
 6. `src/agents/ops_agent.py` - restock amount and FX window.
 7. `src/agents/doc_agent.py` - xlsx / pdf / csv / txt / image import.
-8. `src/guard.py` - demo safety: login token, IP rate limit, daily budget, cache.
+8. `src/guard.py` - demo safety: slide puzzle, login token, IP rate limit, daily budget, cache.
 9. `web/index.html` - four agent cards. One file, no build step.
 
 One rule to keep in mind: language understanding goes to the LLM. Money math
@@ -50,7 +51,7 @@ python tests/test_pipeline.py
 python tests/test_api.py
 ```
 
-40 pipeline checks + 24 API checks. No API key needed. The image test uses a mock.
+40 pipeline checks + 29 API checks. No API key needed. The image test uses a mock.
 
 ## Demo safety
 

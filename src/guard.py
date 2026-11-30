@@ -1,7 +1,8 @@
 """
 演示现场的小门卫。
 
-四件事挡住白嫖：
+五件事挡住白嫖：
+  0. 拼图: 登录前先把滑块拖到缺口, 挡脚本直接撞登录接口
   1. 账号密码登录: admin / 演示密码, 登录换 token, 后面带 token 走
   2. 限流: 单个 IP 一分钟有次数上限, 挡脚本狂刷
   3. 预算: LLM 一天调用封顶, 超了自动退回本地规则, 页面照出结果不报错
@@ -9,15 +10,19 @@
 
 全是内存态, 服务一重启归零 —— 正好, 一场演示一副干净牌。
 密码不写明文进仓库, 存的是 PBKDF2 哈希; 想换密码用 ADMIN_PASSWORD 环境变量。
+拼图也是本地生成的, 断网能用, 缺口 x 只留在服务端。
 """
 import base64
 import hashlib
 import hmac
+import io
 import os
 import secrets
 import threading
 import time
 from collections import defaultdict, deque
+
+from PIL import Image, ImageDraw
 
 ADMIN_USER = os.environ.get("ADMIN_USER", "admin").strip() or "admin"
 ADMIN_PASSWORD = os.environ.get("ADMIN_PASSWORD", "")
@@ -32,6 +37,7 @@ SESSION_TTL = 8 * 3600  # 登录一次管 8 小时, 路演够了
 
 IP_LIMIT = int(os.environ.get("DEMO_IP_LIMIT", "8"))
 LLM_LIMIT = int(os.environ.get("LLM_DAILY_LIMIT", "60"))
+CAPTCHA_TTL = 300  # 拼图题 5 分钟过期
 MAX_TEXT = 2000
 MAX_FILE = 8 * 1024 * 1024
 
@@ -41,10 +47,19 @@ _day = time.strftime("%Y-%m-%d")
 _llm_used = 0
 _cache = {}
 CACHE_MAX = 500
+_captchas = {}   # id -> {"x": 缺口横坐标, "exp": 过期时间}
+_vouchers = {}   # 解锁凭证 -> 过期时间, 一次性
+
+PW, PH = 48, 48      # 拼图块大小
+BG_W, BG_H = 300, 160
 
 
 def need_login():
     """页面据此决定要不要把登录框亮出来。现在公网上跑一律要登录。"""
+    return True
+
+
+def need_captcha():
     return True
 
 
@@ -64,11 +79,13 @@ def _sign(user):
     return base64.urlsafe_b64encode(body + b"|" + sig.encode()).decode("ascii").rstrip("=")
 
 
-def login(username, password):
-    """账号密码对了发 token, 不对返回 None。"""
+def login(username, password, voucher=None):
+    """账号密码对了、拼图也解锁了, 才发 token。"""
     if (username or "").strip() != ADMIN_USER:
         return None
     if not _password_ok(password):
+        return None
+    if need_captcha() and not captcha_use(voucher):
         return None
     return _sign(ADMIN_USER)
 
@@ -90,6 +107,90 @@ def session_ok(token):
         return user == ADMIN_USER and int(exp) > time.time()
     except ValueError:
         return False
+
+
+def _png(img):
+    buf = io.BytesIO()
+    img.save(buf, format="PNG")
+    return "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode("ascii")
+
+
+def _clean_locked():
+    """只在拿锁的情况下调。"""
+    now = time.time()
+    for k in list(_captchas):
+        if _captchas[k]["exp"] <= now:
+            _captchas.pop(k, None)
+    for k in list(_vouchers):
+        if _vouchers[k] <= now:
+            _vouchers.pop(k, None)
+
+
+def captcha_new():
+    """出一道滑块拼图。缺口横坐标只留服务端, 前端拿到的是图和块。"""
+    x = 24 + secrets.randbelow(BG_W - PW - 48)
+    y = 14 + secrets.randbelow(BG_H - PH - 28)
+
+    base = Image.new("RGB", (BG_W, BG_H))
+    d = ImageDraw.Draw(base)
+    for row in range(BG_H):
+        t = row / BG_H
+        d.line((0, row, BG_W, row),
+               fill=(int(26 + 38 * t), int(50 + 52 * t), int(94 + 68 * t)))
+    # 随机圆点和斜线, 让缺口不那么好认
+    for _ in range(7):
+        cx, cy = secrets.randbelow(BG_W), secrets.randbelow(BG_H)
+        r = 8 + secrets.randbelow(24)
+        col = (70 + secrets.randbelow(55), 90 + secrets.randbelow(60),
+               120 + secrets.randbelow(70))
+        d.ellipse((cx - r, cy - r, cx + r, cy + r), fill=col)
+    for _ in range(4):
+        x1, y1 = secrets.randbelow(BG_W), secrets.randbelow(BG_H)
+        d.line((x1, y1, min(BG_W, x1 + 40 + secrets.randbelow(80)),
+                min(BG_H, y1 + secrets.randbelow(40))),
+               fill=(178, 200, 232), width=2)
+
+    piece = base.crop((x, y, x + PW, y + PH)).convert("RGBA")
+    mask = Image.new("L", (PW, PH), 0)
+    ImageDraw.Draw(mask).rounded_rectangle((0, 0, PW - 1, PH - 1), radius=9, fill=255)
+    piece.putalpha(mask)
+    d.rounded_rectangle((x, y, x + PW, y + PH), radius=9,
+                        fill=(11, 17, 31), outline=(240, 246, 255), width=2)
+
+    cid = secrets.token_hex(12)
+    with _lock:
+        _clean_locked()
+        _captchas[cid] = {"x": x, "exp": time.time() + CAPTCHA_TTL}
+    return {
+        "id": cid, "bg": _png(base), "piece": _png(piece),
+        "y": y, "w": BG_W, "piece_w": PW, "ttl": CAPTCHA_TTL,
+    }
+
+
+def captcha_verify(cid, x):
+    """拖对了发一次性凭证。题目不管对错都作废, 挡暴力试。"""
+    try:
+        x = int(x)
+    except (TypeError, ValueError):
+        x = -9999
+    with _lock:
+        _clean_locked()
+        chal = _captchas.pop(cid, None)
+    if not chal or abs(x - chal["x"]) > 10:
+        return None
+    voucher = secrets.token_urlsafe(24)
+    with _lock:
+        _vouchers[voucher] = time.time() + CAPTCHA_TTL
+    return voucher
+
+
+def captcha_use(voucher):
+    """登录时用掉凭证, 一次性的。"""
+    if not voucher:
+        return False
+    with _lock:
+        exp = _vouchers.pop(voucher, None)
+    return bool(exp and exp > time.time())
 
 
 def allow_request(ip):
