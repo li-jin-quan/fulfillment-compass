@@ -40,10 +40,11 @@
 <body>
 <div id="lock" class="lock" style="display:none">
   <h1>履约罗盘 · 运行看板</h1>
-  <p class="sub">输入现场口令查看</p>
-  <input id="pass" type="password" placeholder="口令" onkeydown="if(event.key==='Enter')load()">
+  <p class="sub">用现场账号登录查看</p>
+  <input id="user" type="text" placeholder="账号 admin" onkeydown="if(event.key==='Enter')login()">
+  <input id="pass" type="password" placeholder="密码" onkeydown="if(event.key==='Enter')login()">
   <div class="err" id="err"></div>
-  <button onclick="load()">查看看板</button>
+  <button onclick="login()">登录看板</button>
 </div>
 
 <div id="dash" class="wrap" style="display:none">
@@ -77,19 +78,27 @@
 </div>
 
 <script>
-function pass(){ return localStorage.getItem('fc_pass') || ''; }
+function token(){ return sessionStorage.getItem('fc_token') || ''; }
+async function login(){
+  const u = document.getElementById('user').value.trim();
+  const p = document.getElementById('pass').value;
+  const r = await fetch('/api/login', {method:'POST', headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({username:u, password:p})});
+  const c = await r.json();
+  if(!r.ok){ document.getElementById('err').textContent = c.detail || '登录没过'; return; }
+  sessionStorage.setItem('fc_token', c.token);
+  await load();
+}
 function esc(s){ return String(s==null?'':s).replace(/[&<>]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;'}[c])); }
 
 async function load(){
-  const p = document.getElementById('pass').value || pass();
-  let r = await fetch('/api/stats', {headers:{'X-Demo-Pass':p}});
+  let r = await fetch('/api/stats', {headers:{'X-Session':token()}});
   if(r.status === 401){
-    document.getElementById('err').textContent = '口令不对';
+    document.getElementById('err').textContent = '登录过期了, 再登一次';
     document.getElementById('lock').style.display='block';
     document.getElementById('dash').style.display='none';
     return;
   }
-  localStorage.setItem('fc_pass', p);
   const s = await r.json();
   document.getElementById('lock').style.display='none';
   document.getElementById('dash').style.display='block';
@@ -127,7 +136,7 @@ async function load(){
 }
 
 (async function(){
-  if(pass()){ await load(); }
+  if(token()){ await load(); }
   else { document.getElementById('lock').style.display='block'; }
 })();
 </script>

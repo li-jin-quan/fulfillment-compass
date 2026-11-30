@@ -88,8 +88,10 @@
   <div class="topbar"><span class="engine" id="engine">本地规则</span></div>
   <h1><span class="compass">履约罗盘</span> · 跨境履约参谋</h1>
   <div class="sub">四位专家接力算一票货：渠道 · 报关 · 仓储结汇 · 成本 —— 一句话或一份报关资料, 出一页决策卡 · Zhihu Hackathon S3</div>
-  <div id="gate">现场演示口令：<input id="pass" type="password" placeholder="问工作人员要">
-    <button class="ghost" onclick="savePass()">记下来</button></div>
+  <div id="gate">账号 <input id="user" type="text" placeholder="admin" autocomplete="username">
+    密码 <input id="pass" type="password" placeholder="问工作人员要" autocomplete="current-password" onkeydown="if(event.key==='Enter')login()">
+    <button class="ghost" onclick="login()">登录</button>
+    <span id="loginerr" style="color:var(--warn);margin-left:10px"></span></div>
 
   <textarea id="q" placeholder="例：1000件蓝牙耳机 货值5万美元 200kg 加急 发美国"></textarea>
   <div class="examples">试试：
@@ -123,16 +125,29 @@ const CARDS = [
 function fill(t){ document.getElementById('q').value = t; }
 function esc(s){ return String(s).replace(/[&<>]/g, c=>({'&':'&amp;','<':'&lt;','>':'&gt;'}[c])); }
 
-/* 口令只在本浏览器存着, 不做账号那套 */
-let PASS = sessionStorage.getItem('fc_pass') || '';
-function savePass(){
-  PASS = document.getElementById('pass').value.trim();
-  sessionStorage.setItem('fc_pass', PASS);
-  document.getElementById('gate').style.display='none';
+/* 登录拿到的 token 只放当前标签页, 关掉就没了 */
+let TOKEN = sessionStorage.getItem('fc_token') || '';
+function showGate(msg){
+  const g = document.getElementById('gate');
+  g.style.display='block';
+  document.getElementById('loginerr').textContent = msg || '';
+}
+async function login(){
+  const u = document.getElementById('user').value.trim();
+  const p = document.getElementById('pass').value;
+  try {
+    const r = await fetch('/api/login', {method:'POST', headers:{'Content-Type':'application/json'},
+      body: JSON.stringify({username:u, password:p})});
+    const c = await r.json();
+    if(!r.ok){ showGate(c.detail || '登录没过'); return; }
+    TOKEN = c.token;
+    sessionStorage.setItem('fc_token', TOKEN);
+    document.getElementById('gate').style.display='none';
+  } catch(e){ showGate('服务没连上'); }
 }
 function hdr(json){
   const h = json ? {'Content-Type':'application/json'} : {};
-  if(PASS) h['X-Demo-Pass'] = PASS;
+  if(TOKEN) h['X-Session'] = TOKEN;
   return h;
 }
 async function loadConfig(){
@@ -141,7 +156,7 @@ async function loadConfig(){
     const e = document.getElementById('engine');
     e.textContent = c.engine || '本地规则';
     e.className = 'engine' + (c.llm_online ? '' : ' local');
-    if(c.need_passcode) document.getElementById('gate').style.display='block';
+    if(c.need_login && !TOKEN) showGate('');
   } catch(e) {}
 }
 loadConfig();
@@ -247,6 +262,7 @@ async function decideFetch(url, body){
   try {
     const r = await fetch(url, body);
     const c = await r.json();
+    if (r.status === 401) { showGate('登录过期了, 再登一次'); return; }
     if (c.detail) { showErr(esc(c.detail)); return; }
     render(c);
   } catch(e) {

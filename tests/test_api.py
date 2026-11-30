@@ -3,7 +3,7 @@ API 层自动化测试：直接从 HTTP 接口打, 不碰内部函数。
 
 覆盖：
   - 页面 / 健康检查 / 配置
-  - 口令门 / 限流 / 超长输入
+  - 账号密码登录 / token 门 / 限流 / 超长输入
   - 决策落库 + 运行看板
   - 文件上传 (csv/xlsx/txt/png)
 
@@ -20,7 +20,6 @@ sys.path.insert(0, ROOT)
 _tmpdb = tempfile.NamedTemporaryFile(suffix=".db", delete=False)
 _tmpdb.close()
 os.environ["DECISIONS_DB"] = _tmpdb.name
-os.environ["DEMO_PASSCODE"] = "test123"
 os.environ["DEMO_IP_LIMIT"] = "30"
 os.environ["LLM_DAILY_LIMIT"] = "2"
 
@@ -31,7 +30,6 @@ from src.main import app
 from src import store
 
 client = TestClient(app)
-PASS = {"X-Demo-Pass": "test123"}
 passed = failed = 0
 
 
@@ -52,15 +50,25 @@ r = client.get("/api/health")
 check("健康检查 200 且带决策计数", r.status_code == 200 and "decisions" in r.json())
 r = client.get("/api/config")
 check("配置接口返回引擎状态", r.status_code == 200 and "engine" in r.json())
+check("配置接口告知要登录", r.json().get("need_login") is True)
 
-print("[2] 口令门")
+print("[2] 账号密码登录")
 r = client.post("/api/decide", json={"text": "100件口红 发德国"})
-check("无口令 401", r.status_code == 401, str(r.status_code))
+check("无 token 401", r.status_code == 401, str(r.status_code))
 r = client.post("/api/decide", json={"text": "100件口红 发德国"},
-                headers={"X-Demo-Pass": "wrong"})
-check("错口令 401", r.status_code == 401, str(r.status_code))
+                headers={"X-Session": "fake.token.here"})
+check("假 token 401", r.status_code == 401, str(r.status_code))
+r = client.post("/api/login", json={"username": "root", "password": "你的使用密码123"})
+check("错账号 401", r.status_code == 401, str(r.status_code))
+r = client.post("/api/login", json={"username": "admin", "password": "wrong"})
+check("错密码 401", r.status_code == 401, str(r.status_code))
+r = client.post("/api/login", json={"username": "admin", "password": "你的使用密码123"})
+check("正确账号密码 200", r.status_code == 200, str(r.status_code))
+TOKEN = r.json().get("token", "") if r.status_code == 200 else ""
+check("登录返回 token", bool(TOKEN) and len(TOKEN) > 20)
+PASS = {"X-Session": TOKEN}
 r = client.get("/api/stats", headers=PASS)
-check("看板也要口令", r.status_code == 200)
+check("看板也要登录", r.status_code == 200, str(r.status_code))
 
 print("[3] 决策接口 + 落库")
 before = client.get("/api/stats", headers=PASS).json()["total"]
@@ -99,8 +107,7 @@ else:
     check("CSV 测试样本存在", False, "找不到 test_invoice.csv")
 
 print("[6] 限流")
-# 单独用一个新 client 不行(共享 guard 状态), 直接连打超过上限
-# IP_LIMIT=30, 前面已用若干次, 连打 40 次必然触发
+# 登录也占额度, 前面已用若干次, 连打 40 次必然触发
 codes = []
 for i in range(40):
     r = client.post("/api/decide", headers=PASS,

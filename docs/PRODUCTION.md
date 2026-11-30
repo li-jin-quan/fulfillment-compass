@@ -9,14 +9,15 @@
 
 | 块 | 内容 | 文件 |
 |---|---|---|
+| 登录门 | admin 账号密码换 token，后续请求验 token，密码只存哈希 | `src/guard.py` + `POST /api/login` |
 | 决策落库 | 每次调用写 SQLite，记输入/品类/HS/引擎/耗时/成功，历史不丢 | `src/store.py` |
 | 运行看板 | 总调用数、成功率、AI/规则占比、平均耗时、LLM 用量、最近10次 | `/api/stats` + `/stats` 页面 |
 | 健康检查 | `/api/health` 带决策计数，挂监控用 | `src/main.py` |
-| API 测试 | 19 项：口令/限流/落库/看板/文件上传/超长输入 | `tests/test_api.py` |
+| API 测试 | 24 项：登录/token/限流/落库/看板/文件上传/超长输入 | `tests/test_api.py` |
 | 容器化 | Dockerfile + docker-compose + nginx 反代样例 | 根目录 |
-| 配置 | `.env.example` 集中管理口令/限额/LLM key | 根目录 |
+| 配置 | `.env.example` 集中管理账号/限额/LLM key | 根目录 |
 
-**测试**：pipeline 40 项 + API 19 项 = **59 项全绿**。
+**测试**：pipeline 40 项 + API 24 项 = **64 项全绿**。
 
 ---
 
@@ -24,12 +25,12 @@
 
 ```bash
 cd D:/jl/oss/hackathon-local
-cp .env.example .env        # 填 DEMO_PASSCODE
+cp .env.example .env        # 要换密码就填 ADMIN_PASSWORD，默认直接用内置演示密码
 docker compose up -d
 ```
 
-- 决策页：`http://localhost:8000/`
-- 看板：`http://localhost:8000/stats`（输同一个口令）
+- 决策页：`http://localhost:8000/`（admin 登录，密码见 `DEMO.md`）
+- 看板：`http://localhost:8000/stats`（同一个账号登录）
 
 Windows 也可以直接双击 `start.bat`。
 
@@ -37,7 +38,7 @@ Windows 也可以直接双击 `start.bat`。
 
 ## 三、接域名 + HTTPS（域名到位后）
 
-1. `.env` 里确认 `DEMO_PASSCODE` 设好
+1. `.env` 里确认 `ADMIN_USER` / `ADMIN_PASSWORD` 设好，正式对外一定换个密码，并固定 `SESSION_SECRET`
 2. `nginx.conf.example` 复制成 `nginx.conf`，把 `your-domain.com` 换成真域名（2 处）
 3. 打开 `docker-compose.yml` 里注释掉的 `nginx` 段
 4. 首次申请证书：
@@ -83,5 +84,5 @@ Windows 也可以直接双击 `start.bat`。
 ## 六、诚实边界（对外别吹过头）
 
 这是**一套能跑的决策辅助系统**，不是生产级报关 SaaS。对外口径：
-- ✅ "四位 Agent 接力、可导 Excel/PDF/图片、有运行看板和用量闸门"
+- ✅ "四位 Agent 接力、可导 Excel/PDF/图片、有登录和用量闸门、有运行看板"
 - ❌ 别说"企业级报关系统""AI 自动报关"——`诚实边界` 字段里写得很清楚：辅助决策，不替代报关行，不出具法律效力报关单

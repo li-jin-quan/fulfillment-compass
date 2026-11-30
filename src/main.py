@@ -9,6 +9,8 @@
   想用 LLM(归类更准、文件识别更全)就配三个环境变量:
     LLM_API_KEY / LLM_BASE_URL(默认 deepseek) / LLM_MODEL
   不配也能跑, 自动走规则兜底。
+
+  网页版要先登录: admin / 现场演示密码。登录换 token, 前端带 token 调接口。
 """
 import sys
 import os
@@ -124,10 +126,10 @@ else:
                            "web", "index.html")
         store.init_db()  # 启动即建表, 幂等
 
-        def _gate(request, pass_header):
-            """口令 + 限流。过不了就挡下来, 过得了返回 None。"""
-            if not guard.passcode_ok(pass_header):
-                return JSONResponse({"detail": "口令不对, 找现场工作人员要"}, status_code=401)
+        def _gate(request, session):
+            """登录 token + 限流。过不了就挡下来, 过得了返回 None。"""
+            if not guard.session_ok(session):
+                return JSONResponse({"detail": "先登录, 账号密码找现场工作人员要"}, status_code=401)
             ip = request.client.host if request.client else "unknown"
             ok, msg = guard.allow_request(ip)
             if not ok:
@@ -151,16 +153,28 @@ else:
             u = guard.usage()
             online = llm_client.enabled()
             return {
-                "need_passcode": guard.need_passcode(),
+                "need_login": guard.need_login(),
                 "engine": "AI 在线" if online else "本地规则",
                 "llm_online": online,
                 "llm_used": u["llm_used"],
                 "llm_limit": u["llm_limit"],
             }
 
+        @app.post("/api/login")
+        def api_login(payload: dict, request: Request):
+            """账号密码换 token。登录也算一次请求, 顺手挡一下爆破。"""
+            ip = request.client.host if request.client else "unknown"
+            ok, msg = guard.allow_request(ip)
+            if not ok:
+                return JSONResponse({"detail": msg}, status_code=429)
+            token = guard.login(payload.get("username"), payload.get("password"))
+            if not token:
+                return JSONResponse({"detail": "账号或密码不对"}, status_code=401)
+            return {"token": token, "expires_in": guard.SESSION_TTL}
+
         @app.post("/api/decide")
-        def api_decide(payload: dict, request: Request, x_demo_pass: str = Header(default="")):
-            blocked = _gate(request, x_demo_pass)
+        def api_decide(payload: dict, request: Request, x_session: str = Header(default="")):
+            blocked = _gate(request, x_session)
             if blocked:
                 return blocked
             text = (payload.get("text") or "").strip()
@@ -174,9 +188,9 @@ else:
             return card
 
         @app.post("/api/decide-file")
-        async def api_decide_file(f: UploadFile, request: Request, x_demo_pass: str = Header(default="")):
+        async def api_decide_file(f: UploadFile, request: Request, x_session: str = Header(default="")):
             """报关文件直接丢进来, 存临时文件走同一套导入。"""
-            blocked = _gate(request, x_demo_pass)
+            blocked = _gate(request, x_session)
             if blocked:
                 return blocked
             f.file.seek(0, 2)
@@ -200,9 +214,9 @@ else:
                 os.unlink(tmp.name)
 
         @app.get("/api/stats")
-        def api_stats(request: Request, x_demo_pass: str = Header(default="")):
-            """运行看板：调用量 / 成功率 / 引擎占比 / 最近记录。口令保护。"""
-            blocked = _gate(request, x_demo_pass)
+        def api_stats(request: Request, x_session: str = Header(default="")):
+            """运行看板：调用量 / 成功率 / 引擎占比 / 最近记录。要登录。"""
+            blocked = _gate(request, x_session)
             if blocked:
                 return blocked
             s = store.stats()
