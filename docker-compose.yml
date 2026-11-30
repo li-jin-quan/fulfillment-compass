@@ -1,0 +1,33 @@
+# 履约罗盘 · 一键起服务
+# 用法: docker compose up -d
+# 看板: http://<域名>/stats
+version: "3.8"
+
+services:
+  app:
+    build: .
+    image: fulfillment-compass:latest
+    container_name: fulfillment-compass
+    restart: unless-stopped
+    ports:
+      - "8000:8000"
+    env_file:
+      - .env
+    volumes:
+      # 决策库持久化, 容器重建不丢历史
+      - ./data/decisions.db:/app/data/decisions.db
+
+  # 可选: 需要 HTTPS + 域名时打开这段, 把 .env 里的 DOMAIN 填好
+  # nginx:
+  #   image: nginx:alpine
+  #   container_name: fc-nginx
+  #   restart: unless-stopped
+  #   ports:
+  #     - "80:80"
+  #     - "443:443"
+  #   volumes:
+  #     - ./nginx.conf:/etc/nginx/conf.d/default.conf:ro
+  #     - ./certbot/conf:/etc/letsencrypt:ro
+  #     - ./certbot/www:/var/www/certbot:ro
+  #   depends_on:
+  #     - app

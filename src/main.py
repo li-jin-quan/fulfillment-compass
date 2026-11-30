@@ -12,6 +12,7 @@
 """
 import sys
 import os
+import time
 import argparse
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -116,11 +117,12 @@ else:
     try:
         from fastapi import FastAPI, Request, Header, UploadFile
         from fastapi.responses import FileResponse, JSONResponse
-        from src import guard, llm_client
+        from src import guard, llm_client, store
 
         app = FastAPI(title="履约罗盘", description="跨境履约参谋")
         WEB = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
                            "web", "index.html")
+        store.init_db()  # 启动即建表, 幂等
 
         def _gate(request, pass_header):
             """口令 + 限流。过不了就挡下来, 过得了返回 None。"""
@@ -136,6 +138,13 @@ else:
         def index():
             """页面和接口同一个服务, 浏览器直接开这个地址就行。"""
             return FileResponse(WEB)
+
+        @app.get("/stats")
+        def stats_page():
+            """运行看板页面。"""
+            return FileResponse(os.path.join(
+                os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                "web", "stats.html"))
 
         @app.get("/api/config")
         def api_config():
@@ -159,7 +168,10 @@ else:
                 return JSONResponse({"detail": "先把货描述一下"}, status_code=400)
             if len(text) > guard.MAX_TEXT:
                 return JSONResponse({"detail": "描述太长了, 压到 2000 字以内"}, status_code=400)
-            return decide(text)
+            t0 = time.time()
+            card = decide(text)
+            store.record({"text": text}, card, int((time.time() - t0) * 1000), source="text")
+            return card
 
         @app.post("/api/decide-file")
         async def api_decide_file(f: UploadFile, request: Request, x_demo_pass: str = Header(default="")):
@@ -178,12 +190,28 @@ else:
             shutil.copyfileobj(f.file, tmp)
             tmp.close()
             try:
-                return decide("", profile=doc_agent.import_file(tmp.name))
+                t0 = time.time()
+                profile = doc_agent.import_file(tmp.name)
+                card = decide("", profile=profile)
+                store.record({"file": f.filename or "upload"}, card,
+                             int((time.time() - t0) * 1000), source="file")
+                return card
             finally:
                 os.unlink(tmp.name)
 
+        @app.get("/api/stats")
+        def api_stats(request: Request, x_demo_pass: str = Header(default="")):
+            """运行看板：调用量 / 成功率 / 引擎占比 / 最近记录。口令保护。"""
+            blocked = _gate(request, x_demo_pass)
+            if blocked:
+                return blocked
+            s = store.stats()
+            s["usage"] = guard.usage()
+            return s
+
         @app.get("/api/health")
         def health():
-            return {"status": "ok", "service": "fulfillment-compass"}
+            return {"status": "ok", "service": "fulfillment-compass",
+                    "decisions": store.stats()["total"]}
     except ImportError:
         app = None  # fastapi 未安装时只保留 CLI

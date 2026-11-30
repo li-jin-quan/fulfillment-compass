@@ -1,0 +1,131 @@
+"""
+决策落库：每一次「一句话/一份文件 → 决策卡」都留痕。
+
+为什么要有这个：
+  1. 评委问"跑了多少次、准不准" —— 有真实数据, 不是嘴说
+  2. 复盘哪类货最容易触发规则兜底 —— 知道下一步该补哪个样本
+  3. 演示现场关掉重开, 历史还在 —— 显得像个真系统
+
+用 SQLite 标准库, 不引入新依赖。库文件放 data/decisions.db, 不进 git 也行。
+"""
+import os
+import sqlite3
+import threading
+import time
+import json
+
+_BASE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+DB_PATH = os.environ.get("DECISIONS_DB", os.path.join(_BASE, "data", "decisions.db"))
+_lock = threading.Lock()
+
+
+def _conn():
+    os.makedirs(os.path.dirname(DB_PATH), exist_ok=True)
+    c = sqlite3.connect(DB_PATH, timeout=10)
+    c.execute("PRAGMA journal_mode=WAL")
+    return c
+
+
+def init_db():
+    """建表。幂等, 服务启动时调一次。"""
+    with _lock:
+        with _conn() as c:
+            c.execute("""
+                CREATE TABLE IF NOT EXISTS decisions (
+                    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+                    ts          REAL NOT NULL,
+                    source      TEXT NOT NULL,          -- text / file
+                    input       TEXT NOT NULL,          -- 原文或文件名(截断)
+                    category    TEXT,
+                    destination TEXT,
+                    hs_code     TEXT,
+                    engine      TEXT,                   -- ai / rule
+                    channels    TEXT,                   -- 推荐渠道id, JSON数组
+                    total_usd   REAL,
+                    elapsed_ms  INTEGER,
+                    ok          INTEGER NOT NULL DEFAULT 1
+                )
+            """)
+            c.execute("CREATE INDEX IF NOT EXISTS idx_decisions_ts ON decisions(ts)")
+
+
+def record(payload: dict, card: dict | None, elapsed_ms: int,
+           source: str = "text", ok: bool = True) -> int | None:
+    """落一条决策。card 为 None 时只记失败。任何异常都吞掉——落库不能拖垮主流程。"""
+    try:
+        p = card.get("货物画像", {}) if card else {}
+        d = card.get("决策卡", {}) if card else {}
+        cost = d.get("③到岸成本穿透", {}) or {}
+        customs = d.get("②报关预检", {}) or {}
+        chans = d.get("①渠道选型", []) or []
+        inp = str(payload.get("text") or payload.get("file") or "")[:500]
+
+        # engine 从报关归类方式推断: LLM 参与的会标注来源
+        classify_by = str(customs.get("classify_by") or "")
+        engine = "ai" if ("llm" in classify_by.lower() or "模型" in classify_by) else "rule"
+
+        with _lock:
+            with _conn() as c:
+                cur = c.execute(
+                    """INSERT INTO decisions
+                       (ts, source, input, category, destination, hs_code, engine,
+                        channels, total_usd, elapsed_ms, ok)
+                       VALUES (?,?,?,?,?,?,?,?,?,?,?)""",
+                    (
+                        time.time(), source, inp,
+                        str(p.get("category") or ""), str(p.get("destination") or ""),
+                        str(customs.get("hs_code") or ""), engine,
+                        json.dumps([x.get("id") for x in chans if isinstance(x, dict)],
+                                   ensure_ascii=False),
+                        float(cost.get("total_usd") or 0), int(elapsed_ms), 1 if ok else 0,
+                    ),
+                )
+                return cur.lastrowid
+    except Exception:
+        return None
+
+
+def stats() -> dict:
+    """给运行看板用：总量、成功率、AI/规则占比、平均耗时、最近10条。"""
+    try:
+        with _lock:
+            with _conn() as c:
+                total = c.execute("SELECT COUNT(*) FROM decisions").fetchone()[0]
+                ok = c.execute("SELECT COUNT(*) FROM decisions WHERE ok=1").fetchone()[0]
+                rows = c.execute(
+                    """SELECT engine, COUNT(*), AVG(elapsed_ms)
+                       FROM decisions WHERE ok=1 GROUP BY engine"""
+                ).fetchall()
+                by_engine = {
+                    (r[0] or "rule"): {"count": r[1], "avg_ms": round(r[2] or 0)}
+                    for r in rows
+                }
+                recent = c.execute(
+                    """SELECT ts, source, input, category, destination, hs_code,
+                              engine, total_usd, elapsed_ms
+                       FROM decisions ORDER BY id DESC LIMIT 10"""
+                ).fetchall()
+        return {
+            "total": total,
+            "ok": ok,
+            "failed": total - ok,
+            "by_engine": by_engine,
+            "recent": [
+                {
+                    "time": time.strftime("%H:%M:%S", time.localtime(r[0])),
+                    "source": r[1], "input": r[2][:80],
+                    "category": r[3], "destination": r[4],
+                    "hs_code": r[5], "engine": r[6],
+                    "total_usd": r[7], "elapsed_ms": r[8],
+                }
+                for r in recent
+            ],
+        }
+    except Exception:
+        return {"total": 0, "ok": 0, "failed": 0, "by_engine": {}, "recent": []}
+
+
+if __name__ == "__main__":
+    init_db()
+    print("DB:", DB_PATH)
+    print(stats())

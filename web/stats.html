@@ -1,0 +1,135 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>履约罗盘 · 运行看板</title>
+<style>
+  :root{ --bg:#0d1117; --panel:#161b22; --line:#30363d; --txt:#e6edf3; --sub:#8b949e;
+         --acc:#3fb950; --warn:#d29922; --hot:#f85149; --blue:#58a6ff; }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--txt);
+       font-family:-apple-system,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif}
+  .wrap{max-width:1080px;margin:0 auto;padding:32px 20px}
+  h1{font-size:22px;margin:0 0 4px}
+  .sub{color:var(--sub);font-size:13px;margin-bottom:24px}
+  .cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:14px;margin-bottom:24px}
+  .card{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:18px}
+  .card .k{color:var(--sub);font-size:12px;margin-bottom:8px}
+  .card .v{font-size:28px;font-weight:700}
+  .card .v.g{color:var(--acc)} .card .v.b{color:var(--blue)} .card .v.w{color:var(--warn)}
+  .panel{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:20px;margin-bottom:20px}
+  .panel h2{font-size:15px;margin:0 0 14px;color:var(--txt)}
+  table{width:100%;border-collapse:collapse;font-size:13px}
+  th,td{text-align:left;padding:9px 8px;border-bottom:1px solid var(--line)}
+  th{color:var(--sub);font-weight:500;font-size:12px}
+  tr:last-child td{border-bottom:none}
+  .tag{display:inline-block;padding:2px 8px;border-radius:10px;font-size:11px}
+  .tag.ai{background:#1f3a5f;color:var(--blue)} .tag.rule{background:#2d333b;color:var(--sub)}
+  .bar{height:7px;background:#21262d;border-radius:4px;overflow:hidden}
+  .bar i{display:block;height:100%;background:var(--acc)}
+  .lock{max-width:420px;margin:80px auto;text-align:center}
+  .lock input{width:100%;padding:12px;background:var(--panel);border:1px solid var(--line);
+              border-radius:8px;color:var(--txt);font-size:14px;margin:12px 0}
+  .lock button{width:100%;padding:12px;background:var(--blue);color:#fff;border:none;
+               border-radius:8px;font-size:14px;cursor:pointer}
+  .err{color:var(--hot);font-size:13px;min-height:18px}
+  a{color:var(--blue);text-decoration:none}
+</style>
+</head>
+<body>
+<div id="lock" class="lock" style="display:none">
+  <h1>履约罗盘 · 运行看板</h1>
+  <p class="sub">输入现场口令查看</p>
+  <input id="pass" type="password" placeholder="口令" onkeydown="if(event.key==='Enter')load()">
+  <div class="err" id="err"></div>
+  <button onclick="load()">查看看板</button>
+</div>
+
+<div id="dash" class="wrap" style="display:none">
+  <h1>履约罗盘 · 运行看板</h1>
+  <div class="sub">实时数据来自 /api/stats · <a href="/">← 回到决策页</a></div>
+
+  <div class="cards">
+    <div class="card"><div class="k">总决策数</div><div class="v b" id="s-total">-</div></div>
+    <div class="card"><div class="k">成功率</div><div class="v g" id="s-ok">-</div></div>
+    <div class="card"><div class="k">AI 参与</div><div class="v" id="s-ai">-</div></div>
+    <div class="card"><div class="k">平均耗时</div><div class="v w" id="s-ms">-</div></div>
+  </div>
+
+  <div class="panel">
+    <h2>引擎占比</h2>
+    <div id="engines"></div>
+  </div>
+
+  <div class="panel">
+    <h2>LLM 用量（防刷闸门）</h2>
+    <div id="usage"></div>
+  </div>
+
+  <div class="panel">
+    <h2>最近 10 次决策</h2>
+    <table>
+      <thead><tr><th>时间</th><th>来源</th><th>输入</th><th>品类</th><th>目的地</th><th>HS</th><th>引擎</th><th>耗时</th></tr></thead>
+      <tbody id="recent"></tbody>
+    </table>
+  </div>
+</div>
+
+<script>
+function pass(){ return localStorage.getItem('fc_pass') || ''; }
+function esc(s){ return String(s==null?'':s).replace(/[&<>]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;'}[c])); }
+
+async function load(){
+  const p = document.getElementById('pass').value || pass();
+  let r = await fetch('/api/stats', {headers:{'X-Demo-Pass':p}});
+  if(r.status === 401){
+    document.getElementById('err').textContent = '口令不对';
+    document.getElementById('lock').style.display='block';
+    document.getElementById('dash').style.display='none';
+    return;
+  }
+  localStorage.setItem('fc_pass', p);
+  const s = await r.json();
+  document.getElementById('lock').style.display='none';
+  document.getElementById('dash').style.display='block';
+
+  document.getElementById('s-total').textContent = s.total;
+  document.getElementById('s-ok').textContent = s.total ? Math.round(s.ok/s.total*100)+'%' : '-';
+  const be = s.by_engine || {};
+  const ai = be.ai ? be.ai.count : 0;
+  document.getElementById('s-ai').textContent = ai;
+  let tot=0, wsum=0;
+  for(const k in be){ tot+=be[k].count; wsum+=be[k].count*be[k].avg_ms; }
+  document.getElementById('s-ms').textContent = tot ? Math.round(wsum/tot)+'ms' : '-';
+
+  const eng = document.getElementById('engines');
+  eng.innerHTML = Object.keys(be).length ? Object.keys(be).map(k=>{
+    const pct = tot ? Math.round(be[k].count/tot*100) : 0;
+    return `<div style="margin-bottom:10px"><div style="display:flex;justify-content:space-between;font-size:13px;margin-bottom:4px">
+      <span class="tag ${k==='ai'?'ai':'rule'}">${k==='ai'?'AI 在线':'本地规则'}</span><span>${be[k].count} 次 · ${pct}%</span></div>
+      <div class="bar"><i style="width:${pct}%"></i></div></div>`;
+  }).join('') : '<div class="sub">还没有数据</div>';
+
+  const u = s.usage || {};
+  const lim = u.llm_limit || 0, used = u.llm_used || 0;
+  const pct = lim ? Math.min(100, Math.round(used/lim*100)) : 0;
+  document.getElementById('usage').innerHTML =
+    `<div style="display:flex;justify-content:space-between;font-size:13px;margin-bottom:6px">
+      <span>今日已用 ${used} / ${lim} 次</span><span>缓存 ${u.cache_size||0} 条</span></div>
+     <div class="bar"><i style="width:${pct}%;background:${pct>80?'var(--hot)':'var(--blue)'}"></i></div>`;
+
+  document.getElementById('recent').innerHTML = (s.recent||[]).map(x=>
+    `<tr><td>${esc(x.time)}</td><td>${esc(x.source)}</td><td>${esc(x.input)}</td>
+     <td>${esc(x.category)}</td><td>${esc(x.destination)}</td><td>${esc(x.hs_code)}</td>
+     <td><span class="tag ${x.engine==='ai'?'ai':'rule'}">${x.engine==='ai'?'AI':'规则'}</span></td>
+     <td>${x.elapsed_ms}ms</td></tr>`).join('') || '<tr><td colspan="8" class="sub">暂无记录</td></tr>';
+}
+
+(async function(){
+  if(pass()){ await load(); }
+  else { document.getElementById('lock').style.display='block'; }
+})();
+</script>
+</body>
+</html>
