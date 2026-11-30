@@ -6,83 +6,94 @@
 <title>履约罗盘 · 四位专家, 一张决策卡</title>
 <style>
   :root {
-    --bg:#0d1220; --panel:#161d31; --panel2:#1c2440; --line:#2a3454;
-    --ink:#e8ecf6; --sub:#8b95b5;
+    --bg:#050505; --panel:#111318; --panel2:#171a21; --line:#262a33;
+    --ink:#ffffff; --sub:#9aa1ad; --dim:#6b7280;
+    --blue:#2f6fed; --blue2:#1d4ed8;
     --c-channel:#38bdf8; --c-customs:#fbbf24; --c-ops:#34d399; --c-cost:#c084fc;
     --warn:#f87171;
   }
   * { box-sizing:border-box; }
-  body { font-family:-apple-system,"PingFang SC","Microsoft YaHei",sans-serif;
-         margin:0 auto; padding:36px 20px 60px; max-width:1060px;
-         color:var(--ink); background:radial-gradient(1200px 600px at 70% -10%, #1a2547 0%, var(--bg) 55%); }
-  h1 { font-size:26px; margin:0 0 6px; letter-spacing:1px; }
-  h1 .compass { color:#5ea0ff; }
-  .sub { color:var(--sub); font-size:14px; margin-bottom:26px; }
-
-  /* 未登录: 只留登录门, 正文一律不露 */
-  body.gated h1, body.gated .sub, body.gated textarea, body.gated .examples,
-  body.gated .actions, body.gated #profile, body.gated #agents,
-  body.gated #err, body.gated .honest, body.gated .topbar, body.gated .workbar {
-    display:none !important;
-  }
-
-  /* ── 登录门(大气版) ── */
-  #gate { display:block; max-width:540px; margin:64px auto; padding:34px 38px 30px;
-          background:linear-gradient(155deg,#202a4a 0%,#161d31 70%);
-          border:1px solid #3b4a7a; border-radius:20px;
-          box-shadow:0 24px 70px rgba(0,0,0,.5), inset 0 1px 0 rgba(255,255,255,.05); }
-  .login-brand { font-size:24px; font-weight:800; letter-spacing:1px; margin-bottom:6px; }
-  .login-brand span { color:#5ea0ff; }
-  .login-hint { font-size:13px; color:var(--sub); margin-bottom:22px; }
-  .login-row { display:flex; align-items:center; gap:14px; margin-bottom:14px; }
-  .login-row span { width:44px; font-size:14px; color:var(--sub); }
-  #gate input { flex:1; padding:12px 14px; font-size:15px; color:var(--ink);
-                background:var(--panel2); border:1px solid var(--line); border-radius:10px; }
-  .login-btn { width:100%; margin-top:8px; padding:14px; font-size:16px; font-weight:700;
-               letter-spacing:1px; color:#fff; border:0; border-radius:12px; cursor:pointer;
-               background:linear-gradient(135deg,#2563eb,#4f46e5); }
-  #loginerr { min-height:18px; margin-top:10px; font-size:13px; text-align:center; color:var(--warn); }
-
-  textarea { width:100%; height:84px; padding:14px; font-size:15px; color:var(--ink);
-             border:1px solid var(--line); border-radius:12px; resize:vertical;
-             background:var(--panel); }
-  textarea::placeholder { color:#5b6688; }
-  .actions { display:flex; align-items:center; gap:14px; margin-top:12px; flex-wrap:wrap; }
-  button { padding:11px 28px; font-size:15px; font-weight:600; color:#fff;
-           background:linear-gradient(135deg,#2563eb,#4f46e5);
-           border:0; border-radius:10px; cursor:pointer; }
-  button:hover { filter:brightness(1.15); }
-  button.ghost { background:var(--panel2); border:1px solid var(--line); font-weight:400; }
-  .filebox { font-size:14px; color:var(--sub); }
-  .examples { margin-top:10px; font-size:13px; color:var(--sub); }
-  .examples a { cursor:pointer; color:#7aa5ff; margin-right:14px; text-decoration:none;
-                border-bottom:1px dashed #3b4a7a; }
-
-  /* ── 活动进度条(加载中) ── */
-  .workbar { display:none; height:14px; margin-top:28px; border-radius:9px; overflow:hidden;
+  html,body { margin:0; padding:0; }
+  body { min-height:100vh; font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;
+         color:var(--ink); background:var(--bg); position:relative; overflow-x:hidden; }
+  /* ── 顶部细导航 ── */
+  .nav { position:relative; z-index:3; height:60px; padding:0 40px; display:flex; align-items:center;
+         border-bottom:1px solid #1a1d24; background:#050505; }
+  .brand { display:flex; align-items:center; gap:10px; font-size:15px; font-weight:800; letter-spacing:1.5px; }
+  .brand .mark { width:22px; height:22px; border:2px solid var(--ink); border-radius:50%;
+                 position:relative; display:inline-block; transform:rotate(-35deg); }
+  .brand .mark::after { content:''; position:absolute; left:-5px; top:9px; width:28px; height:2px; background:var(--ink); }
+  .nav-right { margin-left:auto; display:flex; align-items:center; gap:14px; }
+  .nav-link { font-size:13px; color:var(--sub); text-decoration:none; padding:8px 12px; border-radius:8px; }
+  .nav-link:hover { color:var(--ink); background:var(--panel); }
+  .engine { font-size:12px; font-weight:600; padding:7px 14px; border-radius:6px;
+            background:#12261a; border:1px solid #245a38; color:#6ee7a0; }
+  .engine.local { background:#2a2312; border-color:#5c4a1c; color:#fbbf24; }
+  .logout { font-size:12px; padding:7px 14px; border-radius:6px; background:var(--panel2);
+            border:1px solid var(--line); color:var(--sub); cursor:pointer; display:none; }
+  /* ── Hero ── */
+  .hero { position:relative; z-index:2; max-width:1200px; margin:0 auto; padding:86px 40px 40px; }
+  .hero h1 { font-size:clamp(42px,6vw,74px); line-height:1.06; font-weight:800; letter-spacing:-2px;
+             margin:0 0 24px; max-width:760px; }
+  .hero p.lead { font-size:18px; line-height:1.7; color:var(--sub); max-width:640px; margin:0 0 34px; }
+  /* ── 蓝色粒子光效(纯 CSS, 离线可用) ── */
+  .particle { position:absolute; z-index:0; right:-120px; top:0; width:760px; height:620px; pointer-events:none;
+              background-image:radial-gradient(circle, rgba(96,165,250,.55) 1.4px, transparent 1.6px);
+              background-size:20px 20px; opacity:.5;
+              -webkit-mask-image:radial-gradient(ellipse 60% 70% at 60% 45%, #000 0%, transparent 72%);
+              mask-image:radial-gradient(ellipse 60% 70% at 60% 45%, #000 0%, transparent 72%);
+              transform:perspective(700px) rotateY(-18deg) rotateZ(-8deg); }
+  .particle::after { content:''; position:absolute; inset:0;
+              background:radial-gradient(ellipse 45% 22% at 58% 48%, rgba(37,99,235,.55), transparent 70%);
+              filter:blur(30px); }
+  /* ── 数字统计条 ── */
+  .stats { display:flex; gap:56px; margin-top:70px; padding-top:26px; border-top:1px solid #262a33; flex-wrap:wrap; }
+  .stat .n { font-size:38px; font-weight:800; letter-spacing:-1px; display:flex; align-items:center; gap:8px; }
+  .stat .n svg { width:20px; height:20px; color:var(--blue); }
+  .stat .l { font-size:11px; letter-spacing:1.2px; color:var(--dim); margin-top:4px; }
+  /* ── 按钮 ── */
+  .btn { padding:14px 30px; font-size:15px; font-weight:700; color:#fff; border:0; border-radius:8px;
+         cursor:pointer; background:var(--blue); box-shadow:0 6px 24px rgba(47,111,237,.35); }
+  .btn:hover { filter:brightness(1.12); }
+  .btn.gray { background:#232630; box-shadow:none; border:1px solid var(--line); font-weight:600; }
+  /* ── 正文区 ── */
+  .wrap { position:relative; z-index:2; max-width:1200px; margin:0 auto; padding:20px 40px 80px; }
+  textarea { width:100%; height:110px; padding:18px; font-size:16px; line-height:1.6; color:var(--ink);
+             border:1px solid var(--line); border-radius:12px; resize:vertical; background:var(--panel); }
+  textarea::placeholder { color:#5f6673; }
+  textarea:focus { outline:none; border-color:var(--blue); }
+  .actions { display:flex; align-items:center; gap:16px; margin-top:16px; flex-wrap:wrap; }
+  .filebox { font-size:13px; color:var(--sub); }
+  .filebox input { max-width:260px; font-size:12px; color:var(--dim); }
+  .examples { margin-top:16px; font-size:13px; color:var(--sub); display:flex; gap:12px; flex-wrap:wrap; align-items:center; }
+  .examples a { cursor:pointer; color:#8ab0ff; text-decoration:none; padding:5px 12px; border:1px solid #2c3550;
+                border-radius:20px; transition:.15s; }
+  .examples a:hover { border-color:var(--blue); color:#fff; }
+  /* ── 活动进度条 ── */
+  .workbar { display:none; height:16px; margin-top:30px; border-radius:10px; overflow:hidden;
              background:var(--panel2); border:1px solid var(--line); }
-  .workbar i { display:block; height:100%; width:10%; border-radius:9px;
+  .workbar i { display:block; height:100%; width:10%; border-radius:10px;
                background:linear-gradient(90deg,#2563eb,#38bdf8,#34d399,#c084fc);
-               background-size:200% 100%; animation:work 1.3s ease-in-out infinite; }
+               animation:work 1.3s ease-in-out infinite; }
   @keyframes work { 0%{width:8%} 50%{width:78%} 100%{width:8%} }
-
-  /* ── 四位专家状态条(加载中) ── */
-  #agents { display:none; margin-top:30px; }
-  .agrid { display:grid; grid-template-columns:1fr 1fr; gap:16px; }
-  @media (max-width:760px){ .agrid { grid-template-columns:1fr; } }
+  /* ── 四位专家卡 ── */
+  #agents { display:none; margin-top:34px; }
+  .agrid { display:grid; grid-template-columns:1fr 1fr; gap:18px; }
+  @media (max-width:860px){ .agrid { grid-template-columns:1fr; } .hero,.wrap{padding-left:20px;padding-right:20px}
+                            .nav{padding:0 20px} .particle{opacity:.25} }
   .acard { background:var(--panel); border:1px solid var(--line); border-radius:14px;
-           padding:16px 18px; opacity:0; transform:translateY(14px);
+           padding:20px 22px; opacity:0; transform:translateY(14px);
            animation:rise .45s ease forwards; position:relative; overflow:hidden; }
   .acard::before { content:''; position:absolute; inset:0 0 auto 0; height:6px;
-                   background:var(--ac,#5ea0ff); box-shadow:0 0 14px var(--ac,#5ea0ff); }
+                   background:var(--ac,#5ea0ff); box-shadow:0 0 16px var(--ac,#5ea0ff); }
   .acard:nth-child(1){ animation-delay:.05s } .acard:nth-child(2){ animation-delay:.22s }
   .acard:nth-child(3){ animation-delay:.39s } .acard:nth-child(4){ animation-delay:.56s }
   @keyframes rise { to { opacity:1; transform:none; } }
-  .ahead { display:flex; align-items:center; gap:10px; margin-bottom:12px; }
+  .ahead { display:flex; align-items:center; gap:10px; margin-bottom:14px; }
   .adot { width:11px; height:11px; border-radius:50%; background:var(--ac); }
   .adot.working { animation:pulse .9s ease infinite; }
   @keyframes pulse { 50% { opacity:.25; } }
-  .aname { font-size:15px; font-weight:700; }
+  .aname { font-size:16px; font-weight:700; }
   .arole { font-size:12px; color:var(--sub); margin-left:auto; }
   .row { padding:5px 0; font-size:14px; line-height:1.65; }
   .row b { color:#fff; }
@@ -90,41 +101,43 @@
   .insight { color:#fbbf24; font-weight:600; }
   .warnbox { background:#2a1b22; border:1px solid #7a3546; border-radius:8px;
              padding:9px 13px; font-size:13.5px; color:var(--warn); margin-top:8px; }
-  .tag { display:inline-block; font-size:12px; padding:1px 9px; border-radius:20px; margin-left:6px;
-         vertical-align:middle; }
-  .t-bat { color:#fbbf24; border:1px solid #fbbf24; }
-  .t-urg { color:#f87171; border:1px solid #f87171; }
-
-  /* 画像条(解析 agent 的输出) */
-  #profile { display:none; margin-top:30px; background:var(--panel2); border:1px dashed #3b4a7a;
-             border-radius:12px; padding:13px 18px; font-size:14px; }
-  #profile .lbl { color:var(--sub); margin-right:10px; }
-  #profile b { color:#fff; }
-
+  .tag { display:inline-block; font-size:12px; padding:1px 9px; border-radius:20px; margin-left:6px; vertical-align:middle; }
+  .t-bat { color:#fbbf24; border:1px solid #fbbf24; } .t-urg { color:#f87171; border:1px solid #f87171; }
+  #profile { display:none; margin-top:30px; background:var(--panel); border:1px solid var(--line);
+             border-radius:12px; padding:14px 20px; font-size:14px; }
+  #profile .lbl { color:var(--sub); margin-right:10px; } #profile b { color:#fff; }
   .total { font-size:16px; }
-  .honest { margin-top:26px; font-size:12px; color:var(--sub); border-top:1px dashed var(--line);
-            padding-top:14px; text-align:center; }
+  .honest { margin-top:30px; font-size:12px; color:var(--dim); border-top:1px dashed var(--line);
+            padding-top:16px; text-align:center; }
   .errbox { margin-top:30px; background:var(--panel); border:1px solid #7a3546; border-radius:12px;
             padding:18px; font-size:14px; line-height:1.8; display:none; }
-  .topbar { display:flex; justify-content:flex-end; align-items:center; gap:10px;
-            margin-bottom:18px; padding:10px 16px; background:var(--panel);
-            border:1px solid var(--line); border-radius:12px; }
-  .topbar::before { content:'履约罗盘 · 运行中'; margin-right:auto; font-size:13px;
-                    font-weight:700; color:var(--sub); letter-spacing:.5px; }
-  .engine { font-size:13px; font-weight:600; padding:7px 16px; border-radius:20px;
-            background:#14331f; border:1px solid #27633a; color:#7ee2a8; }
-  .engine.local { background:#332a14; border-color:#6b5420; color:#fbbf24; }
-  .logout { font-size:13px; padding:7px 16px; border-radius:20px;
-            background:var(--panel2); border:1px solid var(--line); color:var(--sub);
-            cursor:pointer; display:none; }
+  /* ── 登录门 ── */
+  #gate { display:block; max-width:560px; margin:70px auto; padding:40px;
+          background:linear-gradient(160deg,#141821,#0a0c10);
+          border:1px solid #2b3140; border-radius:18px;
+          box-shadow:0 30px 90px rgba(0,0,0,.7), inset 0 1px 0 rgba(255,255,255,.05); }
+  .login-brand { font-size:26px; font-weight:800; letter-spacing:-.5px; margin-bottom:8px; }
+  .login-brand span { color:#7aa5ff; }
+  .login-hint { font-size:13px; color:var(--sub); margin-bottom:26px; line-height:1.7; }
+  .login-row { display:flex; align-items:center; gap:14px; margin-bottom:14px; }
+  .login-row span { width:44px; font-size:14px; color:var(--sub); }
+  #gate input { flex:1; padding:13px 16px; font-size:15px; color:var(--ink);
+                background:#0d1016; border:1px solid var(--line); border-radius:9px; }
+  .login-btn { width:100%; margin-top:8px; padding:15px; font-size:16px; font-weight:700;
+               color:#fff; border:0; border-radius:9px; cursor:pointer; background:var(--blue);
+               box-shadow:0 6px 24px rgba(47,111,237,.35); }
+  #loginerr { min-height:18px; margin-top:12px; font-size:13px; text-align:center; color:var(--warn); }
+  /* ── 未登录锁正文 ── */
+  body.gated .nav, body.gated .hero, body.gated .wrap, body.gated .workbar { display:none !important; }
+  /* ── file:// 保护 ── */
   #filewarn { display:none; position:fixed; inset:0; z-index:9999; background:var(--bg);
               padding:80px 24px; text-align:center; }
   #filewarn .box { max-width:620px; margin:0 auto; background:var(--panel);
                    border:1px solid var(--warn); border-radius:16px; padding:36px; }
   #filewarn h2 { font-size:22px; color:var(--warn); margin:0 0 12px; }
   #filewarn p { font-size:14px; color:var(--sub); line-height:1.9; }
-  #filewarn code { display:block; background:#0a0f1e; border:1px solid var(--line);
-                   border-radius:8px; padding:12px; color:#7aa5ff; font-size:15px; margin:14px 0; }
+  #filewarn code { display:block; background:#0a0d13; border:1px solid var(--line);
+                   border-radius:8px; padding:12px; color:#8ab0ff; font-size:15px; margin:14px 0; }
 </style>
 </head>
 <body class="gated">
@@ -138,7 +151,6 @@
   </div>
 </div>
 <script>
-/* 本地双击 HTML 时拼图脚本加载不到, 探到服务就自动跳到正确地址 */
 if(location.protocol === 'file:'){
   document.getElementById('filewarn').style.display='block';
   var probe = new Image();
@@ -150,21 +162,39 @@ if(location.protocol === 'file:'){
   probe.src = 'http://127.0.0.1:8000/probe.png?t=' + Date.now();
 }
 </script>
-  <div class="topbar"><span class="engine" id="engine">本地规则</span><button class="logout" id="logout" onclick="doLogout()">退出</button></div>
 
-  <div id="gate">
-    <div class="login-brand"><span>履约罗盘</span> · 跨境履约参谋</div>
-    <div class="login-hint">四位专家接力算一票货 · 先拖开拼图, 再登录进入</div>
-    <div class="login-row"><span>账号</span><input id="user" type="text" placeholder="admin" autocomplete="username"></div>
-    <div class="login-row"><span>密码</span><input id="pass" type="password" placeholder="问工作人员要" autocomplete="current-password" onkeydown="if(event.key==='Enter')login()"></div>
-    <div id="puzzle-slot"></div>
-    <button class="login-btn" onclick="login()">解锁并进入</button>
-    <div id="loginerr"></div>
+<nav class="nav">
+  <div class="brand"><span class="mark"></span> FULFILLMENT COMPASS</div>
+  <div class="nav-right">
+    <a class="nav-link" href="/stats">运行看板</a>
+    <span class="engine" id="engine">本地规则</span>
+    <button class="logout" id="logout" onclick="doLogout()">退出</button>
   </div>
+</nav>
 
-  <h1><span class="compass">履约罗盘</span> · 跨境履约参谋</h1>
-  <div class="sub">四位专家接力算一票货：渠道 · 报关 · 仓储结汇 · 成本 —— 一句话或一份报关资料, 出一页决策卡 · Zhihu Hackathon S3</div>
+<div id="gate">
+  <div class="login-brand"><span>履约罗盘</span> · 跨境履约参谋</div>
+  <div class="login-hint">四位专家接力算一票货, 渠道 · 报关 · 仓储结汇 · 成本。<br>先拖开拼图, 再用现场账号登录进入。</div>
+  <div class="login-row"><span>账号</span><input id="user" type="text" placeholder="admin" autocomplete="username"></div>
+  <div class="login-row"><span>密码</span><input id="pass" type="password" placeholder="问工作人员要" autocomplete="current-password" onkeydown="if(event.key==='Enter')login()"></div>
+  <div id="puzzle-slot"></div>
+  <button class="login-btn" onclick="login()">解锁并进入</button>
+  <div id="loginerr"></div>
+</div>
 
+<section class="hero">
+  <div class="particle"></div>
+  <h1>四位专家接力,<br>一张决策卡算清一票货</h1>
+  <p class="lead">渠道选路线、报关过资质、仓储算补货、成本穿透找钱漏在哪。<br>一句话或一份报关资料, 直接出一份能落地的跨境履约方案。</p>
+  <div class="stats">
+    <div class="stat"><div class="n"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 2a10 10 0 100 20 10 10 0 000-20zm1 15h-2v-6h2v6zm0-8h-2V7h2v2z"/></svg>4</div><div class="l">AI 专家接力</div></div>
+    <div class="stat"><div class="n">6</div><div class="l">文件格式直读</div></div>
+    <div class="stat"><div class="n">1</div><div class="l">页决策卡</div></div>
+    <div class="stat"><div class="n">∞</div><div class="l">本地规则兜底</div></div>
+  </div>
+</section>
+
+<div class="wrap">
   <textarea id="q" placeholder="例：1000件蓝牙耳机 货值5万美元 200kg 加急 发美国"></textarea>
   <div class="examples">试试：
     <a onclick="fill('1000件蓝牙耳机 货值5万美元 200kg 加急 发美国')">带电耳机加急</a>
@@ -174,10 +204,10 @@ if(location.protocol === 'file:'){
     <a onclick="fill('100件锂电池 货值2万美元 80kg 加急 发美国')">锂电池(高风险)</a>
   </div>
   <div class="actions">
-    <button onclick="run()">四位专家, 开算</button>
+    <button class="btn" onclick="run()">四位专家, 开算</button>
     <span class="filebox">或者导报关资料（Excel / PDF / CSV / TXT / 图片）：
       <input type="file" id="f" accept=".xlsx,.pdf,.csv,.txt,.md,.png,.jpg,.jpeg,.webp">
-      <button class="ghost" onclick="runFile()">解析文件</button>
+      <button class="btn gray" onclick="runFile()">解析文件</button>
     </span>
   </div>
 
@@ -186,6 +216,7 @@ if(location.protocol === 'file:'){
   <div id="agents" class="agrid"></div>
   <div id="err" class="errbox"></div>
   <div class="honest" id="honest" style="display:none"></div>
+</div>
 
 <script src="/captcha.js"></script>
 <script>
@@ -195,25 +226,14 @@ const CARDS = [
   { ac:'var(--c-ops)',     name:'仓储 · 结汇 Agent', role:'备货量 · 补货时点 · 结汇窗口', key:'④海外仓补货' },
   { ac:'var(--c-cost)',    name:'成本引擎', role:'到岸成本穿透 · 找出钱漏在哪', key:'③到岸成本穿透' },
 ];
-
 function fill(t){ document.getElementById('q').value = t; }
 function esc(s){ return String(s).replace(/[&<>]/g, c=>({'&':'&amp;','<':'&lt;','>':'&gt;'}[c])); }
 
-/* 登录拿到的会话 token 只放当前标签页, 关掉就没了 */
 let TOKEN = sessionStorage.getItem('fc_token') || '';
-function lockApp(){
-  document.body.classList.add('gated');
-  document.getElementById('gate').style.display='block';
-}
-function enterApp(){
-  document.body.classList.remove('gated');
-  document.getElementById('gate').style.display='none';
-  document.getElementById('logout').style.display='inline-block';
-}
-function showGate(msg){
-  lockApp();
-  document.getElementById('loginerr').textContent = msg || '';
-}
+function lockApp(){ document.body.classList.add('gated'); document.getElementById('gate').style.display='block'; }
+function enterApp(){ document.body.classList.remove('gated'); document.getElementById('gate').style.display='none';
+                     document.getElementById('logout').style.display='inline-block'; }
+function showGate(msg){ lockApp(); document.getElementById('loginerr').textContent = msg || ''; }
 async function login(){
   if(!window.Captcha || !Captcha.voucher){ showGate('先把下面的拼图拖开'); return; }
   const u = document.getElementById('user').value.trim();
@@ -222,40 +242,26 @@ async function login(){
     const r = await fetch('/api/login', {method:'POST', headers:{'Content-Type':'application/json'},
       body: JSON.stringify({username:u, password:p, captcha_token:Captcha.voucher})});
     const c = await r.json();
-    if(!r.ok){
-      if(window.Captcha) Captcha.init();  /* 凭证用掉了, 换一张 */
-      showGate(c.detail || '登录没过'); return;
-    }
-    TOKEN = c.token;
-    sessionStorage.setItem('fc_token', TOKEN);
-    enterApp();
+    if(!r.ok){ if(window.Captcha) Captcha.init(); showGate(c.detail || '登录没过'); return; }
+    TOKEN = c.token; sessionStorage.setItem('fc_token', TOKEN); enterApp();
   } catch(e){ showGate('服务没连上, 先启动后端服务'); }
 }
-function hdr(json){
-  const h = json ? {'Content-Type':'application/json'} : {};
-  if(TOKEN) h['X-Session'] = TOKEN;
-  return h;
-}
+function hdr(json){ const h = json ? {'Content-Type':'application/json'} : {}; if(TOKEN) h['X-Session'] = TOKEN; return h; }
 async function doLogout(){
   try { await fetch('/api/logout', {method:'POST', headers:hdr(false)}); } catch(e) {}
-  TOKEN = '';
-  sessionStorage.removeItem('fc_token');
-  lockApp();
-  if(window.Captcha) Captcha.init();
-  showGate('已经退出了, 重新拖拼图登录');
+  TOKEN = ''; sessionStorage.removeItem('fc_token'); lockApp();
+  if(window.Captcha) Captcha.init(); showGate('已经退出了, 重新拖拼图登录');
 }
 async function loadConfig(){
   try {
     const c = await (await fetch('/api/config')).json();
     const e = document.getElementById('engine');
-    e.textContent = c.engine || '本地规则';
-    e.className = 'engine' + (c.llm_online ? '' : ' local');
+    e.textContent = c.engine || '本地规则'; e.className = 'engine' + (c.llm_online ? '' : ' local');
   } catch(e) { showGate('服务没连上, 先启动后端服务'); return; }
   if(TOKEN){ enterApp(); } else { lockApp(); }
 }
 loadConfig();
 
-/* 加载中: 进度条跑起来 + 四张卡片先立起来, 圆点闪 = 专家在干活 */
 function showWorking(){
   document.getElementById('workbar').style.display='block';
   const box = document.getElementById('agents');
@@ -268,19 +274,16 @@ function showWorking(){
       <div class="row" style="color:var(--sub)">正在核算…</div>
     </div>`).join('');
 }
-
 function head(c){
   return `<div class="ahead"><span class="adot"></span><span class="aname">${c.name}</span>
           <span class="arole">${c.role}</span></div>`;
 }
-
 function cardChannel(list, p){
   let h = head(CARDS[0]);
   list.forEach((c,i)=>{ h += `<div class="row">${i+1}. <b>${esc(c.id)}</b> ｜ $${Number(c.cost_usd).toLocaleString()} ｜ ${c.days}天 ｜ 稳定${c.reliability} ｜ 得分 ${c.score}
     <div class="why">${esc(c.why)}</div></div>`; });
   return h;
 }
-
 function cardCustoms(c2, p){
   const certTag = c2.certs.length ? c2.certs.join('、') : '无';
   const docs = c2.docs_check || [];
@@ -288,9 +291,7 @@ function cardCustoms(c2, p){
     `${esc(d.name)} <span style="color:${d.status==='拉取失败'?'var(--warn)':'var(--sub)'}">${esc(d.status)}</span>`
   ).join(' ｜ ');
   const risk = c2.docs_risk || '';
-  const riskHtml = risk.indexOf('拉取失败') >= 0
-    ? `<div class="warnbox">⚠ ${esc(risk)}</div>`
-    : `<div class="why">${esc(risk)}</div>`;
+  const riskHtml = risk.indexOf('拉取失败') >= 0 ? `<div class="warnbox">⚠ ${esc(risk)}</div>` : `<div class="why">${esc(risk)}</div>`;
   return head(CARDS[1]) + `
     <div class="row">HS 编码：<b>${esc(c2.hs_code)}</b>（${esc(c2.desc)}）</div>
     <div class="row">归类方式：${esc(c2.classify_by || '样例库关键词匹配')}</div>
@@ -301,7 +302,6 @@ function cardCustoms(c2, p){
     ${riskHtml}
     <div class="why">依据：${esc(c2.basis)}</div>`;
 }
-
 function cardOps(ops){
   const rs = ops['④海外仓补货'], fx = ops['⑤结汇窗口'];
   return head(CARDS[2]) + `
@@ -309,7 +309,6 @@ function cardOps(ops){
     <div class="why">${esc(rs.logic || '')}</div>
     <div class="row" style="margin-top:6px">汇率 ${fx.base_rate} ｜ 建议结汇 <b>${esc(fx.best_window)}</b> @ ${fx.best_rate}</div>`;
 }
-
 function cardCost(c3){
   let h = head(CARDS[3]);
   for (const [k,v] of Object.entries(c3.items)) h += `<div class="row">${k}：$${Number(v).toLocaleString()}</div>`;
@@ -319,20 +318,16 @@ function cardCost(c3){
     ${(c3.warnings||[]).map(w=>`<div class="warnbox">⚠ ${esc(w)}</div>`).join('')}`;
   return h;
 }
-
 function render(c){
   document.getElementById('workbar').style.display='none';
   const p = c['货物画像'], d = c['决策卡'];
-  const tags =
-    (p.has_battery ? '<span class="tag t-bat">带电</span>' : '') +
-    (p.urgent ? '<span class="tag t-urg">加急</span>' : '');
+  const tags = (p.has_battery ? '<span class="tag t-bat">带电</span>' : '') + (p.urgent ? '<span class="tag t-urg">加急</span>' : '');
   const pf = document.getElementById('profile');
   pf.style.display='block';
   pf.innerHTML = `<span class="lbl">解析 Agent 识别结果</span>
     <b>${p.quantity}</b>件 ${esc(p.category)} ｜ 货值 $${Number(p.value_usd).toLocaleString()} ｜ ${p.weight_kg}kg ｜ 发${esc(p.destination)} ${tags}
     ${p.source_file ? `　<span style="color:var(--sub);font-size:12.5px">来自 ${esc(p.source_file)} · ${esc(p.extract_by)}</span>` : ''}
     ${p.inferred_fields.length ? `　<span style="color:var(--warn);font-size:12.5px">⚠ 用了默认值: ${p.inferred_fields.join(', ')}</span>` : ''}`;
-
   const box = document.getElementById('agents');
   box.style.display='grid';
   box.innerHTML = `
@@ -340,25 +335,18 @@ function render(c){
     <div class="acard" style="--ac:${CARDS[1].ac}">${cardCustoms(d['②报关预检'], p)}</div>
     <div class="acard" style="--ac:${CARDS[2].ac}">${cardOps(d)}</div>
     <div class="acard" style="--ac:${CARDS[3].ac}">${cardCost(d['③到岸成本穿透'])}</div>`;
-  const hz = document.getElementById('honest');
-  hz.style.display='block';
-  hz.textContent = c['诚实边界'];
+  const hz = document.getElementById('honest'); hz.style.display='block'; hz.textContent = c['诚实边界'];
 }
-
 function showErr(msg){
   document.getElementById('workbar').style.display='none';
-  const e = document.getElementById('err');
-  e.style.display='block';
-  e.innerHTML = msg;
+  const e = document.getElementById('err'); e.style.display='block'; e.innerHTML = msg;
   document.getElementById('agents').style.display='none';
   document.getElementById('profile').style.display='none';
 }
-
 async function decideFetch(url, body){
   showWorking();
   try {
-    const r = await fetch(url, body);
-    const c = await r.json();
+    const r = await fetch(url, body); const c = await r.json();
     if (r.status === 401) { showGate('登录过期了, 再登一次'); return; }
     if (c.detail) { showErr(esc(c.detail)); return; }
     render(c);
@@ -366,21 +354,18 @@ async function decideFetch(url, body){
     showErr('API 没连上。先起服务：<br><b>pip install -r requirements.txt && uvicorn src.main:app --reload</b><br>不想装依赖也可以命令行跑：<b>python src/main.py "你的货物描述"</b>');
   }
 }
-
 async function run(){
   if(!TOKEN){ showGate('先登录再用'); return; }
   const q = document.getElementById('q').value.trim();
   if(!q){ alert('先把货描述一下'); return; }
   decideFetch('/api/decide', {method:'POST', headers:hdr(true), body: JSON.stringify({text:q})});
 }
-
 async function runFile(){
   if(!TOKEN){ showGate('先登录再用'); return; }
   const f = document.getElementById('f').files[0];
   if(!f){ alert('先选一个报关资料: xlsx / pdf / csv / txt / 图片'); return; }
   if(f.size > 8*1024*1024){ alert('文件太大了, 最多 8MB'); return; }
-  const fd = new FormData();
-  fd.append('f', f);
+  const fd = new FormData(); fd.append('f', f);
   decideFetch('/api/decide-file', {method:'POST', headers:hdr(false), body: fd});
 }
 </script>
