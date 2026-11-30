@@ -41,9 +41,39 @@
                border-radius:10px;font-size:15px;font-weight:700;cursor:pointer}
   .err{color:var(--hot);font-size:13px;min-height:18px}
   a{color:var(--blue);text-decoration:none}
+  #filewarn{display:none;position:fixed;inset:0;z-index:9999;background:#0d1117;
+            padding:80px 24px;text-align:center}
+  #filewarn .box{max-width:620px;margin:0 auto;background:var(--panel);
+                 border:1px solid var(--hot);border-radius:16px;padding:36px}
+  #filewarn h2{font-size:22px;color:var(--hot);margin:0 0 12px}
+  #filewarn p{font-size:14px;color:var(--sub);line-height:1.9}
+  #filewarn code{display:block;background:#010409;border:1px solid var(--line);
+                 border-radius:8px;padding:12px;color:var(--blue);font-size:15px;margin:14px 0}
 </style>
 </head>
 <body>
+<div id="filewarn">
+  <div class="box">
+    <h2>别直接开文件, 要走服务</h2>
+    <p>你现在打开的是本地 <b>stats.html</b>, 页面里的 /api/* 请求发给了 file://, 后端接不到, 所以拼图出不来。<br>
+    服务正在探测中, 探到就自动跳过去。</p>
+    <code id="fw-addr">http://127.0.0.1:8000/stats</code>
+    <p id="fw-tip">要是没自动跳, 双击 <b>D:\jl\oss\hackathon-local\run_server.bat</b> 起服务, 再把上面的地址复制到浏览器打开。</p>
+  </div>
+</div>
+<script>
+/* 本地双击 HTML 时拼图脚本加载不到, 探到服务就自动跳到正确地址 */
+if(location.protocol === 'file:'){
+  document.getElementById('filewarn').style.display='block';
+  var probe = new Image();
+  probe.onload = function(){ location.replace('http://127.0.0.1:8000/stats'); };
+  probe.onerror = function(){
+    document.getElementById('fw-tip').innerHTML =
+      '服务没起。双击 <b>D:\\jl\\oss\\hackathon-local\\run_server.bat</b> 起服务, 再把上面的地址复制到浏览器打开。';
+  };
+  probe.src = 'http://127.0.0.1:8000/probe.png?t=' + Date.now();
+}
+</script>
 <div id="lock" class="lock" style="display:none">
   <h1>履约罗盘 · 运行看板</h1>
   <p class="sub">先拖开拼图, 再用现场账号登录查看</p>

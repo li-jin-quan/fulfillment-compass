@@ -123,7 +123,7 @@ else:
     try:
         import uuid
         from fastapi import FastAPI, Request, Header, UploadFile
-        from fastapi.responses import FileResponse, JSONResponse
+        from fastapi.responses import FileResponse, JSONResponse, Response
         from src import audit, config, guard, llm_client, session, store
 
         CFG = config.Config()
@@ -288,6 +288,14 @@ else:
             s = store.stats()
             s["usage"] = guard.usage()
             return s
+
+        @app.get("/probe.png")
+        def probe_png():
+            """1x1 透明图, 专给本地双击 HTML 时探活用 (img 标签不受 CORS 拦)。"""
+            import base64
+            png = base64.b64decode(
+                "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==")
+            return Response(content=png, media_type="image/png")
 
         @app.get("/api/health")
         def health():
