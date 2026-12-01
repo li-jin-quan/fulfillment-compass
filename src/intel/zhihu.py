@@ -89,12 +89,62 @@
 
     secret 不能出现在 repr(client)、repr(result)、任何 IntelResult 字段、快照文件里。
 """
+import json
+import math
+import os
+import tempfile
+import threading
 import time
-from dataclasses import dataclass, field
+import urllib.error
+import urllib.parse
+import urllib.request
+from collections.abc import Callable
+from copy import deepcopy
+from dataclasses import asdict, dataclass, field
+from html.parser import HTMLParser
 
 
-def urllib_transport(method, url, headers, body, timeout):
-    raise NotImplementedError
+Transport = Callable[[str, str, dict, bytes | None, float], tuple[int, bytes]]
+
+_HTTP_ERRORS = {
+    400: "bad_request",
+    401: "auth",
+    403: "auth",
+    404: "bad_request",
+    422: "bad_request",
+    429: "rate_limited",
+}
+_API_ERRORS = {10001: "bad_request", 20001: "auth", 30001: "rate_limited"}
+_SNAPSHOT_ERRORS = {"timeout", "network", "server", "rate_limited", "disabled"}
+_SNAPSHOT_LOCK = threading.Lock()
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def urllib_transport(method, url, headers, body, timeout) -> tuple[int, bytes]:
+    request = urllib.request.Request(url, data=body, headers=headers, method=method)
+    authorization = request.get_header("Authorization", "")
+    try:
+        authorization.encode("latin-1")
+    except UnicodeEncodeError:
+        raise ValueError("Invalid Authorization header") from None
+    if "\r" in authorization or "\n" in authorization:
+        raise ValueError("Invalid Authorization header")
+    opener = urllib.request.build_opener(_NoRedirect())
+    try:
+        try:
+            response = opener.open(request, timeout=timeout)
+        except urllib.error.HTTPError as error:
+            response = error
+        with response:
+            return response.getcode(), response.read()
+    except urllib.error.URLError as error:
+        if isinstance(error.reason, TimeoutError):
+            raise error.reason from None
+        raise
 
 
 @dataclass
@@ -113,26 +163,311 @@ class IntelItem:
 class IntelResult:
     ok: bool
     source: str
-    items: list = field(default_factory=list)
-    answer: str = None
-    error: str = None
-    fetched_at: float = None
+    items: list[IntelItem] = field(default_factory=list)
+    answer: str | None = None
+    error: str | None = None
+    fetched_at: float | None = None
     query: str = ""
 
 
+class _RequestFailure(Exception):
+    pass
+
+
+def _reject_json_constant(_):
+    raise ValueError("Invalid JSON number")
+
+
+class _SnippetParser(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.parts = []
+
+    def handle_data(self, data):
+        self.parts.append(data)
+
+
+def _truncate(text, limit):
+    return text[:limit] + "…" if len(text) > limit else text
+
+
+def _count(value):
+    if type(value) is int:
+        return value
+    if isinstance(value, str):
+        try:
+            return int(value)
+        except ValueError:
+            pass
+    return 0
+
+
+def _check_answer_error(error):
+    if not isinstance(error, dict):
+        return
+    code = error.get("code")
+    code = code.lower() if isinstance(code, str) else ""
+    if any(part in code for part in ("auth", "key", "permission")):
+        raise _RequestFailure("auth")
+    if "rate" in code:
+        raise _RequestFailure("rate_limited")
+    if error.get("type") == "invalid_request_error" or "not_found" in code or "missing" in code:
+        raise _RequestFailure("bad_request")
+    raise _RequestFailure("server")
+
+
 class ZhihuClient:
-    def __init__(self, secret=None, base="https://developer.zhihu.com", timeout=4.0,
-                 transport=None, clock=time.time, cache_ttl=600.0, snapshot_path=None):
-        raise NotImplementedError
+    def __init__(self, secret: str | None = None, base: str = "https://developer.zhihu.com",
+                 timeout: float = 4.0, transport=None, clock=time.time,
+                 cache_ttl: float = 600.0, snapshot_path: str | None = None):
+        self._secret = os.environ.get("ZHIHU_ACCESS_SECRET", "") if secret is None else secret
+        self._base = base
+        self._timeout = timeout
+        self._transport = urllib_transport if transport is None else transport
+        self._clock = clock
+        self._cache_ttl = cache_ttl
+        self._cache = {}
+        self._cache_lock = threading.Lock()
+        self._snapshot_path = snapshot_path
+
+    def __repr__(self):
+        return f"ZhihuClient(enabled={self.enabled()})"
 
     def enabled(self) -> bool:
-        raise NotImplementedError
+        return bool(self._secret)
 
     def search(self, query: str, count: int = 5, source: str = "zhihu") -> IntelResult:
-        raise NotImplementedError
+        query = self._public_text(query).strip()[:100]
+        if source == "zhihu":
+            endpoint, max_count = "zhihu_search", 10
+        elif source == "global":
+            endpoint, max_count = "global_search", 20
+        else:
+            return IntelResult(False, "zhihu_search", error="bad_request", query=query)
+
+        if not query or not isinstance(count, int) or isinstance(count, bool):
+            return IntelResult(False, endpoint, error="bad_request", query=query)
+        count = min(max(count, 1), max_count)
+        try:
+            params = urllib.parse.urlencode({"Query": query, "Count": count})
+        except UnicodeError:
+            return IntelResult(False, endpoint, error="bad_request", query=query)
+        return self._lookup((endpoint, query, count), "GET", f"/api/v1/content/{endpoint}?{params}")
 
     def answer(self, question: str, model: str = "zhida-fast-1p5") -> IntelResult:
-        raise NotImplementedError
+        question = self._public_text(question).strip()[:300]
+        if not question or not isinstance(model, str) or self._has_secret(model):
+            return IntelResult(False, "zhida", error="bad_request", query=question)
+        request = {
+            "model": model,
+            "messages": [{"role": "user", "content": question}],
+            "stream": False,
+        }
+        try:
+            body = json.dumps(request, ensure_ascii=False).encode("utf-8")
+        except UnicodeError:
+            return IntelResult(False, "zhida", error="bad_request", query=question)
+        return self._lookup(("zhida", question, model), "POST", "/v1/chat/completions", body)
 
-    def quota(self) -> list:
-        raise NotImplementedError
+    def quota(self) -> list[dict]:
+        if not self.enabled():
+            return []
+        try:
+            data = self._request("GET", "/api/v1/quota", None, self._clock())["Data"]
+            if isinstance(data, list) and all(isinstance(row, dict) for row in data):
+                if not self._has_secret(json.dumps(data, ensure_ascii=False)):
+                    return data
+        except Exception:
+            pass
+        return []
+
+    def _has_secret(self, text):
+        return bool(self._secret and self._secret in text)
+
+    def _public_text(self, value):
+        return value if isinstance(value, str) and not self._has_secret(value) else ""
+
+    def _request(self, method, path, body, now):
+        headers = {
+            "Authorization": f"Bearer {self._secret}",
+            "X-Request-Timestamp": str(int(now)),
+            "Content-Type": "application/json",
+        }
+        url = self._base.rstrip("/") + path
+        status, raw = self._transport(method, url, headers, body, self._timeout)
+        if not isinstance(status, int):
+            raise _RequestFailure("bad_response")
+        if status >= 500:
+            raise _RequestFailure("server")
+        if not 200 <= status < 300:
+            raise _RequestFailure(_HTTP_ERRORS.get(status, "bad_response"))
+        try:
+            payload = json.loads(raw, parse_constant=_reject_json_constant)
+        except (ValueError, TypeError, RecursionError):
+            raise _RequestFailure("bad_response") from None
+        if not isinstance(payload, dict):
+            raise _RequestFailure("bad_response")
+        code = payload.get("Code", 0)
+        if type(code) is not int:
+            raise _RequestFailure("bad_response")
+        if code:
+            raise _RequestFailure(_API_ERRORS.get(code, "server"))
+        return payload
+
+    def _lookup(self, key, method, path, body=None):
+        endpoint, query, _ = key
+        try:
+            if not self.enabled():
+                raise _RequestFailure("disabled")
+            now = self._clock()
+            with self._cache_lock:
+                cached = self._cache.get(key)
+                if cached is not None and now - cached.fetched_at >= self._cache_ttl:
+                    del self._cache[key]
+                    cached = None
+
+            if cached is not None:
+                result = deepcopy(cached)
+            else:
+                payload = self._request(method, path, body, now)
+                result = self._parse_result(endpoint, query, payload)
+                if self._cache_ttl > 0:
+                    with self._cache_lock:
+                        self._cache[key] = deepcopy(result)
+        except Exception as error:
+            if isinstance(error, _RequestFailure):
+                reason = error.args[0]
+            else:
+                cause = error.reason if isinstance(error, urllib.error.URLError) else error
+                reason = "timeout" if isinstance(cause, TimeoutError) else "network"
+            if reason in _SNAPSHOT_ERRORS:
+                fallback = self._restore_snapshot(key, reason)
+                if fallback is not None:
+                    return fallback
+            source = "disabled" if reason == "disabled" else endpoint
+            return IntelResult(False, source, error=reason, query=query)
+
+        self._save_snapshot(key, result)
+        return result
+
+    def _parse_result(self, endpoint, query, payload):
+        try:
+            if endpoint == "zhida":
+                _check_answer_error(payload.get("error"))
+                choices = payload["choices"]
+                if not isinstance(choices, list):
+                    raise _RequestFailure("bad_response")
+                content = choices[0]["message"]["content"]
+                if not isinstance(content, str):
+                    raise _RequestFailure("bad_response")
+                answer = self._public_text(_truncate(self._public_text(content).strip(), 1200))
+                items = []
+            else:
+                raw_items = payload["Data"]["Items"]
+                if not isinstance(raw_items, list) or not all(isinstance(item, dict) for item in raw_items):
+                    raise _RequestFailure("bad_response")
+                items = [self._parse_item(item) for item in raw_items]
+                answer = None
+        except (KeyError, IndexError, TypeError):
+            raise _RequestFailure("bad_response") from None
+        fetched_at = float(self._clock())
+        if not math.isfinite(fetched_at):
+            raise _RequestFailure("network")
+        return IntelResult(True, endpoint, items, answer, fetched_at=fetched_at, query=query)
+
+    def _parse_item(self, item):
+        parser = _SnippetParser()
+        try:
+            parser.feed(self._public_text(item.get("ContentText")))
+            parser.close()
+        except AssertionError:
+            # HTMLParser can reject malformed declarations.
+            raise _RequestFailure("bad_response") from None
+        snippet = self._public_text(" ".join("".join(parser.parts).split()))
+        return IntelItem(
+            title=self._public_text(item.get("Title")),
+            url=self._public_text(item.get("Url")),
+            author=self._public_text(item.get("AuthorName")),
+            snippet=self._public_text(_truncate(snippet, 160)),
+            votes=_count(item.get("VoteUpCount")),
+            comments=_count(item.get("CommentCount")),
+            authority=self._public_text(item.get("AuthorityLevel")),
+            content_type=self._public_text(item.get("ContentType")),
+        )
+
+    def _read_snapshots(self):
+        try:
+            with open(self._snapshot_path, encoding="utf-8") as file:
+                raw = file.read()
+            if self._has_secret(raw):
+                return {}
+            entries = json.loads(raw, parse_constant=_reject_json_constant)
+            return entries if isinstance(entries, dict) else {}
+        except (OSError, ValueError, TypeError, RecursionError):
+            return {}
+
+    def _restore_snapshot(self, key, reason):
+        if not self._snapshot_path:
+            return None
+        endpoint, query, option = key
+        with _SNAPSHOT_LOCK:
+            entry = self._read_snapshots().get(f"{endpoint}|{query}|{option}")
+        if not isinstance(entry, dict) or entry.get("query", query) != query:
+            return None
+        try:
+            fetched_at, raw_items, answer = entry["fetched_at"], entry["items"], entry.get("answer")
+            if type(fetched_at) not in (int, float) or not math.isfinite(fetched_at):
+                return None
+            if not isinstance(raw_items, list):
+                return None
+            if endpoint == "zhida" and (raw_items or not isinstance(answer, str)):
+                return None
+            if endpoint != "zhida" and answer is not None:
+                return None
+            items = []
+            for raw in raw_items:
+                item = IntelItem(**raw)
+                for name, value in vars(item).items():
+                    if type(value) is not IntelItem.__annotations__[name]:
+                        return None
+                    if isinstance(value, str):
+                        setattr(item, name, self._public_text(value))
+                items.append(item)
+        except (KeyError, TypeError, OverflowError):
+            return None
+        if answer is not None:
+            answer = self._public_text(answer)
+        return IntelResult(True, "snapshot", items, answer, reason, fetched_at, query)
+
+    def _save_snapshot(self, key, result):
+        if not self._snapshot_path:
+            return
+        endpoint, query, option = key
+        snapshot_key = f"{endpoint}|{query}|{option}"
+        with _SNAPSHOT_LOCK:
+            temp_path = None
+            try:
+                entries = self._read_snapshots()
+                previous = entries.get(snapshot_key)
+                if isinstance(previous, dict) and previous.get("query", query) == query:
+                    previous_time = previous.get("fetched_at")
+                    if type(previous_time) in (int, float) and previous_time > result.fetched_at:
+                        return
+                entries[snapshot_key] = asdict(result)
+                raw = json.dumps(entries, ensure_ascii=False, allow_nan=False)
+                if self._has_secret(raw):
+                    return
+                directory = os.path.dirname(os.path.abspath(self._snapshot_path))
+                with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=directory, delete=False) as file:
+                    temp_path = file.name
+                    file.write(raw)
+                os.replace(temp_path, self._snapshot_path)
+                temp_path = None
+            except (OSError, ValueError, TypeError, RecursionError):
+                pass
+            finally:
+                if temp_path is not None:
+                    try:
+                        os.unlink(temp_path)
+                    except OSError:
+                        pass
