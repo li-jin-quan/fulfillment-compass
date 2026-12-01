@@ -416,6 +416,20 @@ check("知乎查询不含隐私", leaks(" ".join(sent), PII + ["2000", "600"]) =
 check("情报进卡并带链接", card["intel"]["items"] and card["intel"]["items"][0]["url"].startswith("https://www.zhihu.com"))
 check("知乎出站有记录", any(r.dest == "zhihu" for r in ctx.gate.records))
 
+
+def zh_evil(method, url, headers, body, timeout):
+    return 200, json.dumps({"Code": 0, "Data": {"Items": [{"Title": "x", "Url": "javascript:alert(1)",
+                                                           "ContentText": "y"}]}}).encode()
+
+
+tools._ZH["client"] = zhihu.ZhihuClient(secret="test-secret-xyz", transport=zh_evil)
+try:
+    ctx, evs = run_text("2000个充电宝 货值3万美元 600kg 发德国")
+finally:
+    tools._ZH["client"] = None
+check("非 https 链接不进卡片", all(not i["url"] for i in final_of(evs)["intel"]["items"]),
+      final_of(evs)["intel"]["items"])
+
 print("[16] 文件导入 · 文件名和抬头不出站")
 d_ = tempfile.mkdtemp(prefix="fc-file-")
 fp = os.path.join(d_, "苏州华诚电子贸易有限公司_发票_2026.txt")
@@ -440,7 +454,8 @@ check("本地抽全了就不调模型抽取", all(r.kind != "file_extract" for r
 check("文件名不出站", "发票_2026" not in out)
 FILE_PII = ["华诚", "李明", "13800138000", "19000", "2000", "Northwind", "John Smith", "Oakridge", "Denver", "9.5"]
 check("抬头/联系人/电话/单价/无标签单元格都不出站", leaks(out, FILE_PII) == [], leaks(out, FILE_PII))
-check("文件原文不进模型请求（品名这类白名单字段除外）", "<<<" not in out and "单价" not in out and "备注" not in out)
+check("文件原文和品名都不进模型请求", "<<<" not in out and "单价" not in out and "备注" not in out
+      and "TWS-88" not in out)
 check("文件里的注入被识别", any(e["type"] == "start" and e["injection"] for e in evs))
 check("文件导入出卡", final_of(evs) is not None and final_of(evs)["source"] == "file")
 
@@ -536,12 +551,66 @@ finally:
     tools._ZH["client"] = None
 check("没有知乎出站记录", not any(r.dest == "zhihu" for r in ctx.gate.records), [r.dest for r in ctx.gate.records])
 
+print("[24] 追问回答的写法")
+for answer_text, want in [("3万", 30000), ("30000", 30000), ("$30,000", 30000), ("3万美元", 30000)]:
+    ctx = runner.new_context(parser_agent.parse("2000个充电宝 600kg 发德国"), "t", "internal", original_text="x")
+    list(runner.drive(ctx))
+    list(runner.resume(ctx, answer_text))
+    check(f"货值回答 {answer_text}", ctx.profile["value_usd"] == want, ctx.profile["value_usd"])
+ctx = runner.new_context(parser_agent.parse("1000件蓝牙耳机 货值5万美元 200kg 发美国 运费预算不超1万美元"), "t",
+                         "internal", original_text="x")
+ctx.pending = {"field": "freight_budget_usd", "question": "?", "options": [], "ask_id": "a1"}
+v = tools.apply_answer(ctx, "不设上限")
+check("预算回答不设上限", v["status"] == "不设预算" and ctx.profile["freight_budget_usd"] is None, (v, ctx.profile))
+
+print("[25] 第二轮回归 · 模型给的品名提示只能取原文里的词")
+ctx = runner.new_context(parser_agent.parse("200条数据线 货值1万美元 50kg 发美国"), "t", "internal",
+                         original_text="200条数据线 货值1万美元 50kg 发美国")
+v = tools.classify_hs(ctx, {"product_name": "服装"}).view
+check("模型自带的'服装'不生成服装候选", all(not c["hs_code"].startswith("61") for c in v["candidates"]), v)
+ctx = runner.new_context(parser_agent.parse("1000件蓝牙耳机 货值5万美元 200kg 发美国"), "t", "internal",
+                         original_text="1000件蓝牙耳机 货值5万美元 200kg 发美国")
+v = tools.classify_hs(ctx, {"product_name": "蓝牙耳机"}).view
+check("原文里的词照常可用", any(c["hs_code"].startswith("8518") for c in v["candidates"]), v)
+
+print("[26] 第二轮回归 · 资质去重只去真正相同的")
+check("MSDS英文版不被当成 MSDS", not tools._same_doc("MSDS英文版", "MSDS"))
+check("CPNP 两种写法算同一份", tools._same_doc("CPNP 通报号", "CPNP通报(必)"))
+
+print("[27] 第二轮回归 · 私有渠道别名与按内部编号配规则")
+_book_saved, _cache_saved = private_store.BOOK, dict(private_store._cache)
+_tmpbook = os.path.join(tempfile.mkdtemp(prefix="fc-book-"), "channel_book.json")
+with open(_tmpbook, "w", encoding="utf-8") as f:
+    json.dump({"version": "t", "canary": "FC-CANARY-test1234", "tiers": {}, "channels": {},
+               "private_channels": [{"id": "PRIV-SECRET-77", "mode": "海运专线", "rate_per_kg": 20, "days_min": 10,
+                                     "days_max": 15, "reliability": 0.9, "supports": ["普货"],
+                                     "notes": "n", "base_cost_per_kg": 12.34}]}, f)
+private_store.BOOK = _tmpbook
+private_store._cache["mtimes"] = None
+try:
+    snap = private_store.snapshot()
+    priv = [c for c in snap.channels if c.get("private_channel")]
+    check("没写对外名称时用通用别名", priv and priv[0]["id"].startswith("协议渠道") and "PRIV-SECRET-77" not in priv[0]["id"],
+          priv and priv[0]["id"])
+    check("内部编号进机密清单", "PRIV-SECRET-77" in snap.secret_strings())
+    snap.rules = [{"id": "R-T", "enabled": True, "effective_from": "2000-01-01", "effective_to": "2999-01-01",
+                   "when": {"channel_ids": ["PRIV-SECRET-77"]}, "effect": {"block": True},
+                   "public_message": "停收", "internal_note": "内部"}]
+    _, blocked, _ = snap.apply_channels({"destination": "美国", "weight_kg": 100, "category": "普货"})
+    check("按内部编号配的规则能拦下渠道", any(ch["id"] == priv[0]["id"] for ch, _ in blocked), blocked)
+finally:
+    private_store.BOOK = _book_saved
+    private_store._cache.clear()
+    private_store._cache.update(_cache_saved)
+    private_store._cache["mtimes"] = None
+
 # ================================================================ 接口
 print("[18] 接口 · 流式运行、角色、规则开关")
 try:
     from fastapi.testclient import TestClient
     from src.main import app
     from src import guard
+    from src.agent import runner as agent_runner_mod
     HAVE_API = app is not None
 except ImportError:
     HAVE_API = False
@@ -626,6 +695,36 @@ else:
     r = client.post("/api/agent/answer", json={"run_id": ask["run_id"], "ask_id": ask["ask_id"], "value": "300kg"},
                     headers=H1)
     check("同一题重复回答 409", r.status_code == 409, r.status_code)
+    # 运行正在被处理时, 再来的回答直接 409
+    r = client.post("/api/agent/run", json={"text": "500个移动电源 发美国"}, headers=H1)
+    ask = sse(r)[-1]
+    busy_ctx = agent_runner_mod.get_run(ask["run_id"], "judge")
+    busy_ctx.busy.acquire()
+    r = client.post("/api/agent/answer", json={"run_id": ask["run_id"], "ask_id": ask["ask_id"], "value": "300kg"},
+                    headers=H1)
+    check("运行处理中再回答 409", r.status_code == 409 and "正在处理" in r.text, (r.status_code, r.text[:80]))
+    busy_ctx.busy.release()
+    r = client.post("/api/agent/answer", json={"run_id": ask["run_id"], "ask_id": ask["ask_id"], "value": "300kg"},
+                    headers=H1)
+    check("锁释放后可以回答, 回答完锁也释放", r.status_code == 200 and busy_ctx.busy.acquire(blocking=False))
+    busy_ctx.busy.release()
+    # 运行中降权: 续答按当前角色投影, 不再返回内部字段
+    r = client.post("/api/agent/run", json={"text": "500个移动电源 发美国"}, headers=H1)
+    ask = sse(r)[-1]
+    guard.CFG.users["judge"]["role"] = "customer"
+    try:
+        r = client.post("/api/agent/answer", json={"run_id": ask["run_id"], "ask_id": ask["ask_id"], "value": "300kg"},
+                        headers=H1)
+        evs_d = sse(r)
+        if evs_d and evs_d[-1]["type"] == "ask":
+            r = client.post("/api/agent/answer", json={"run_id": ask["run_id"], "ask_id": evs_d[-1]["ask_id"],
+                                                       "value": "3万美元"}, headers=H1)
+            evs_d += sse(r)
+        fin = final_of(evs_d)
+        check("运行中降权后续答拿不到内部字段", fin is not None and "internal" not in fin
+              and all("local" not in e for e in evs_d), fin and list(fin))
+    finally:
+        guard.CFG.users["judge"]["role"] = "internal"
     # 降权、改密、删号即时生效
     acct = guard.CFG.users["judge"]
     saved = dict(acct)

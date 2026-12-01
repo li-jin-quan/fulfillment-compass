@@ -105,7 +105,9 @@ class Snapshot:
         if "channel_ids" in when or "channel_modes" in when:
             if channel is None:
                 return False
-            if "channel_ids" in when and channel["id"] not in when["channel_ids"]:
+            internal_id = (channel.get("_private") or {}).get("internal_id")
+            if "channel_ids" in when and channel["id"] not in when["channel_ids"] \
+                    and internal_id not in when["channel_ids"]:
                 return False
             if "channel_modes" in when and channel["mode"] not in when["channel_modes"]:
                 return False
@@ -206,11 +208,12 @@ def snapshot(today: date = None) -> Snapshot:
         if ch["id"] in priv:
             c["_private"] = dict(priv[ch["id"]])
         channels.append(c)
-    for pc in book.get("private_channels", []):
+    for i, pc in enumerate(book.get("private_channels", [])):
         # 私有渠道对外（客户、模型）只用审核过的 public_name; 内部编号和其余私有字段只在 _private 里
         c = {k: v for k, v in pc.items()
              if k not in ("id", "public_name", "carrier", "base_cost_per_kg", "carrier_rebate_pct", "internal_note")}
-        c["id"] = pc.get("public_name") or pc["id"]
+        # 没写对外名称时用通用别名, 绝不退回内部编号
+        c["id"] = pc.get("public_name") or f"协议渠道-{i + 1}"
         c["_private"] = {k: pc[k] for k in ("carrier", "base_cost_per_kg", "carrier_rebate_pct", "internal_note")
                          if k in pc}
         c["_private"]["internal_id"] = pc["id"]

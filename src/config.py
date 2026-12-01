@@ -45,6 +45,19 @@ _DEMO_HASH = "6101701a892b1831e6aa266f516191fb8372b21f9de813ff364b7f1691ecca5b"
 _DEMO_ROUNDS = 120000
 
 
+_DOLLAR_HINT = ("如果是用 Docker Compose 的 .env 传进来的: 哈希里的 $ 会被当成变量展开截断, "
+                "在 .env 里把整个值用单引号包起来（例如 ADMIN_PASSWORD_HASH='pbkdf2_sha256$...'）。")
+
+
+def _hash_shape_ok(h: str) -> bool:
+    """pbkdf2_sha256$轮数$32位十六进制盐$64位十六进制摘要。"""
+    parts = (h or "").split("$")
+    if len(parts) != 4 or parts[0] != "pbkdf2_sha256" or not parts[1].isdigit():
+        return False
+    hexd = set("0123456789abcdef")
+    return all(p and set(p.lower()) <= hexd for p in parts[2:])
+
+
 class ConfigError(RuntimeError):
     """配置不合规。启动时直接抛, 不带着隐患继续跑。"""
 
@@ -95,6 +108,8 @@ class Config:
 
         self.admin_user = os.environ.get("ADMIN_USER", "admin").strip() or "admin"
         encoded = os.environ.get("ADMIN_PASSWORD_HASH", "").strip()
+        if encoded and not _hash_shape_ok(encoded):
+            raise ConfigError("ADMIN_PASSWORD_HASH 格式不对。" + _DOLLAR_HINT)
         if not encoded:
             if self.production:
                 raise ConfigError(
@@ -147,8 +162,9 @@ class Config:
                 raise ConfigError(f"USERS_JSON 账号名为空或重复: {name!r}")
             if role not in ("internal", "customer"):
                 raise ConfigError(f"USERS_JSON 账号 {name} 的 role 只能是 internal 或 customer")
-            if not h.startswith("pbkdf2_sha256$") or h.count("$") != 3:
-                raise ConfigError(f"USERS_JSON 账号 {name} 的 hash 格式不对, 用 python -m src.config --hash 生成")
+            if not _hash_shape_ok(h):
+                raise ConfigError(f"USERS_JSON 账号 {name} 的 hash 格式不对, 用 python -m src.config --hash 生成。"
+                                  + _DOLLAR_HINT)
             try:
                 ms = int(row.get("max_sessions", 1))
             except (TypeError, ValueError):

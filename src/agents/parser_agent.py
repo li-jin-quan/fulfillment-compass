@@ -85,14 +85,18 @@ def detect_destination(text: str):
 
 
 _MONEY = re.compile(
-    r"(US\$|\$|USD|RMB|CNY|¥|￥)?\s*" + _NUM + r"\s*" + _SCALE +
-    r"\s*(美元|美金|USD|usd|人民币|元|块|RMB|CNY)?")
+    r"(US\$|\$|USD|RMB|CNY|EUR|GBP|JPY|¥|￥|€|£)?\s*" + _NUM + r"\s*" + _SCALE +
+    r"\s*(美元|美金|USD|usd|人民币|欧元|英镑|日元|港币|元|块|RMB|CNY|EUR|eur|GBP|JPY)?")
 _VALUE_KW = re.compile(r"(货值|价值|总价|总额|货款|value)\s*[:：]?\s*(约|大约|大概)?\s*$", re.I)
 _BUDGET_KW = re.compile(r"(预算|运费控制在|运费不超过|运费不超|运费上限|budget)[^\d\n]{0,6}$", re.I)
 _BUDGET_AFTER = re.compile(r"\s*(的)?(运费)?预算")
-_UNIT_KW = re.compile(r"(单价|每件|每个|每台|每套|每双|每支|一件|一个|unit\s*price|each|per\s*unit|@)[^\d\n]{0,4}$", re.I)
-_UNIT_AFTER = re.compile(r"\s*(/|每)\s*(件|个|台|套|双|支|pcs|pc|unit)|\s*(each|per\s*unit)", re.I)
+# 单价: 前面有"单价/每件…"或后面跟"/件、/箱、/kg…"。"一件T恤 30美元" 里的"一件"是数量不是单价词, 不算
+_UNIT_KW = re.compile(r"(单价|每件|每个|每台|每套|每双|每支|每箱|unit\s*price|each|per\s*unit|@)[^\d\n]{0,4}$", re.I)
+_UNIT_AFTER = re.compile(r"\s*(/|每)\s*(件|个|台|套|双|支|只|箱|托|打|卷|米|kg|公斤|千克|pcs|pc|unit|set|ctn|carton)"
+                         r"|\s*(each|per\s*unit)", re.I)
 _CNY_MARKS = {"RMB", "CNY", "¥", "￥", "人民币", "元", "块"}
+# 其他外币没有可靠汇率快照: 不换算, 当作"货值待确认"交给 agent 追问
+_FOREIGN_MARKS = {"EUR", "€", "欧元", "GBP", "£", "英镑", "JPY", "日元", "港币"}
 
 
 def _amounts(text: str) -> list:
@@ -109,8 +113,13 @@ def _amounts(text: str) -> list:
             continue
         amount = _to_number(num, scale)
         note = ""
-        if (prefix or "").strip().upper() in _CNY_MARKS or (prefix or "").strip() in _CNY_MARKS \
-                or (suffix or "") in _CNY_MARKS:
+        pre = (prefix or "").strip()
+        suf = (suffix or "").strip()
+        if pre.upper() in _FOREIGN_MARKS or pre in _FOREIGN_MARKS or suf.upper() in _FOREIGN_MARKS \
+                or suf in _FOREIGN_MARKS:
+            out.append(("foreign", amount, f"金额币种是 {pre or suf}, 没有可靠汇率, 未换算; 请确认美元货值"))
+            continue
+        if pre.upper() in _CNY_MARKS or pre in _CNY_MARKS or suf in _CNY_MARKS:
             amount = round(amount / CNY_PER_USD, 2)
             note = f"人民币按 {CNY_PER_USD} 折美元"
         out.append(("budget" if is_budget else ("unit" if is_unit and not is_value_kw else "value"), amount, note))
@@ -129,7 +138,8 @@ def detect_value(text: str):
     if unit and qty:
         note = "货值按单价 × 数量估算" + (f"; {unit[1]}" if unit[1] else "")
         return round(unit[0] * qty, 2), note
-    return None, ""
+    foreign = next((n for k, a, n in amounts if k == "foreign"), "")
+    return None, foreign
 
 
 def detect_budget(text: str):

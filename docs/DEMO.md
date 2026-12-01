@@ -13,7 +13,7 @@
 | `judge`（示例名） | internal | 全部，包括底价、返点、毛利、规则内部备注、私有规则开关、运行看板 | 30（几位评委共用不互踢） |
 | `buyer`（示例名） | customer | 报价（取整到 $50）、公开说明；看不到任何内部字段 | 10 |
 
-生成密码哈希：`python -m src.config --hash "密码"`，填进 `USERS_JSON` 的 `hash`。**公网部署一律 `APP_ENV=production`**：仓库是公开的，demo 模式下的内置演示密码不安全。
+生成密码哈希：`python -m src.config --hash "密码"`，填进 `USERS_JSON` 的 `hash`；`.env` 里整个值用单引号包起来（哈希里的 `$` 会被 Docker Compose 展开）。**公网部署一律 `APP_ENV=production`**：仓库是公开的，demo 模式下的内置演示密码不安全。
 
 登录门：填账号密码 → 拖开拼图 → 进入。拼图凭证一次性、绑 IP、90 秒过期。token 存在当前标签页，关掉就要重登。
 

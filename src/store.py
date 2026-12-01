@@ -141,7 +141,7 @@ def stats() -> dict:
                 recent = c.execute(
                     """SELECT ts, source, input, category, destination, hs_code,
                               engine, total_usd, elapsed_ms
-                       FROM decisions ORDER BY id DESC LIMIT 10"""
+                       FROM decisions ORDER BY ts DESC, id DESC LIMIT 10"""
                 ).fetchall()
         return {
             "total": total,

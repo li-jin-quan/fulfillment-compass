@@ -406,8 +406,8 @@ else:
                 os.unlink(path)
 
         # ------------------------------------------------------------ agent
-        def _sse(events, ctx, t0):
-            """把事件流包成 text/event-stream。运行结束时落库 + 审计。"""
+        def _sse(events, ctx, t0, locked=False):
+            """把事件流包成 text/event-stream。运行结束时落库 + 审计。locked=True 时结束后释放运行锁。"""
             def gen():
                 try:
                     for ev in events:
@@ -415,6 +415,9 @@ else:
                 except Exception as e:  # noqa: BLE001
                     yield "data: " + json.dumps({"type": "error", "message": f"运行出错: {type(e).__name__}"},
                                                 ensure_ascii=False) + "\n\n"
+                finally:
+                    if locked:
+                        ctx.busy.release()
                 if ctx.final is not None and not getattr(ctx, "_recorded", False):
                     ctx._recorded = True
                     summary = (ctx.safe.text[:120] if (ctx.safe and ctx.source == "text")
@@ -481,14 +484,18 @@ else:
             ctx = agent_runner.get_run(str(payload.get("run_id") or ""), info["user"])
             if ctx is None:
                 return JSONResponse({"detail": "这次运行已经过期, 重新提交一次"}, status_code=404)
-            if not ctx.pending:
-                return JSONResponse({"detail": "这次运行没有在等回答"}, status_code=409)
-            if str(payload.get("ask_id") or "") != ctx.pending.get("ask_id"):
-                return JSONResponse({"detail": "这道题已经回答过了, 或者不是当前的问题"}, status_code=409)
             value = str(payload.get("value") or "").strip()[:100]
             if not value:
                 return JSONResponse({"detail": "回答不能为空"}, status_code=400)
-            return _sse(agent_runner.resume(ctx, value), ctx, ctx.created)
+            # 拿到运行锁才往下走: 连点两次"回答"或两个标签页同时回答, 只有一个会生效
+            if not ctx.busy.acquire(blocking=False):
+                return JSONResponse({"detail": "这次运行正在处理上一个回答"}, status_code=409)
+            if not ctx.pending or str(payload.get("ask_id") or "") != ctx.pending.get("ask_id"):
+                ctx.busy.release()
+                return JSONResponse({"detail": "这道题已经回答过了, 或者不是当前的问题"}, status_code=409)
+            # 运行中账号被降权: 续跑按当前角色投影（运行开始时的角色不作数）
+            ctx.role, ctx.tier = info["role"], info["tier"]
+            return _sse(agent_runner.resume(ctx, value), ctx, ctx.created, locked=True)
 
         @app.get("/api/agent/run/{run_id}")
         def api_agent_get(run_id: str, request: Request, x_session: str = Header(default=""), view: str = ""):

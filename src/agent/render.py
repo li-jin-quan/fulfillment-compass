@@ -112,7 +112,9 @@ def _intel(ctx) -> dict:
         if r.source == "snapshot":
             out["fetched_at"] = r.fetched_at
         for x in r.items[:3]:
-            out["items"].append({"title": x.title, "url": x.url, "author": x.author, "snippet": x.snippet,
+            # 只放行 https 链接（接口返回 javascript: 之类的地址时不渲染成链接）
+            url = x.url if str(x.url or "").lower().startswith("https://") else ""
+            out["items"].append({"title": x.title, "url": url, "author": x.author, "snippet": x.snippet,
                                  "votes": x.votes, "authority": x.authority, "topic": it["topic"]})
         if r.answer:
             out["answers"].append({"topic": it["topic"], "text": r.answer})
@@ -126,7 +128,7 @@ def _privacy(ctx) -> dict:
                      "blocked": r.blocked, "reason": r.reason})
     kept = ["精确货值、重量、数量（模型只看到档位）", "渠道报价金额、底价、返点、承运商名称", "私有规则的内部备注"]
     if ctx.source == "file":
-        kept.append("文件名和文件全文（模型最多看到脱敏后的 400 字摘录）")
+        kept.append("文件名、品名和文件全文（模型只拿到品类和数量 / 重量 / 货值的区间）")
     red = dict(ctx.safe.counts) if ctx.safe else {}
     if red:
         kept.append("原文里的 " + "、".join(f"{_KIND_CN.get(k, k)} {v} 处" for k, v in red.items()))

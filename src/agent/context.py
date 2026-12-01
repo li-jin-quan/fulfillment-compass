@@ -1,6 +1,7 @@
 """一次 agent 运行的上下文。真值（精确数值、底价、原文）只在这里, 永远不直接进模型请求。"""
 import os
 import secrets
+import threading
 import time
 from dataclasses import dataclass, field
 
@@ -70,6 +71,7 @@ class RunContext:
     messages: list = field(default_factory=list)    # 已发给模型的对话（脱敏后的形态）
     llm_failures: int = 0
     events: list = field(default_factory=list)
+    busy: object = field(default_factory=threading.Lock, repr=False)  # 同一运行同一时刻只允许一个请求在驱动
 
     def elapsed(self) -> float:
         return time.time() - self.created

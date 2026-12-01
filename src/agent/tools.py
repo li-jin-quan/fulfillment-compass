@@ -105,8 +105,10 @@ LABELS = {"ask_user": "追问用户", "classify_hs": "HS 归类", "check_complia
 def shipment_view(ctx) -> dict:
     """第一条消息里给模型的货物视图: 白名单字段 + 档位, 没有任何精确数值。"""
     p = ctx.profile
+    # 文件导入时品名栏常混写客户名（"Walmart 定制款耳机"）, 识别器认不全: 文件来源只给品类, 不给品名
     item, _ = safe_fields.safe_item({
-        "product_name": p.get("product_name") or "", "material": p.get("material") or "",
+        "product_name": "" if ctx.source == "file" else (p.get("product_name") or ""),
+        "material": p.get("material") or "",
         "category": p.get("category"), "destination": p.get("destination"),
         "has_battery": p.get("has_battery"), "urgent": p.get("urgent")})
     view = dict(item)
@@ -204,7 +206,8 @@ def apply_answer(ctx, value: str) -> dict:
         "freight_budget_usd": ("kg", "公斤", "千克", "吨", "件", "个", "pcs"),
         "quantity": ("kg", "公斤", "千克", "吨", "美元", "$", "usd"),
     }.get(f, ())
-    if any(u in low for u in wrong_unit):
+    no_budget = f == "freight_budget_usd" and any(w in v for w in ("不设", "不限", "没有", "无所谓", "无上限"))
+    if any(u in low for u in wrong_unit) or no_budget:
         parsed = None
     elif f == "weight_kg":
         parsed = parser_agent.detect_weight(v)
@@ -213,7 +216,8 @@ def apply_answer(ctx, value: str) -> dict:
             if parsed is not None and ("吨" in v or v.lower().endswith("t")):
                 parsed *= 1000
     elif f in ("value_usd", "freight_budget_usd"):
-        parsed, _ = parser_agent.detect_value(v if any(c in v for c in "$美元万元") else f"货值{v}美元")
+        # 前面补"货值"关键词: "3万"、"30000"、"$30,000"、"3万美元"、"20万元"（人民币折美元）都认
+        parsed, _ = parser_agent.detect_value("货值" + v)
     elif f == "quantity":
         parsed = parser_agent.detect_quantity(v) or _plain_number(v)
         parsed = int(parsed) if parsed else None
@@ -225,7 +229,10 @@ def apply_answer(ctx, value: str) -> dict:
     elif f == "urgency":
         parsed = any(w in v for w in ("急", "快", "是", "yes"))
     view = {"field": FIELD_LABEL.get(f, f)}
-    if parsed in (None, "") or (isinstance(parsed, (int, float)) and not isinstance(parsed, bool) and parsed <= 0):
+    if no_budget:
+        ctx.profile["freight_budget_usd"] = None
+        view["status"] = "不设预算"
+    elif parsed in (None, "") or (isinstance(parsed, (int, float)) and not isinstance(parsed, bool) and parsed <= 0):
         view["status"] = "没听懂, 继续按默认值"
     else:
         key = {"urgency": "urgent"}.get(f, f)
@@ -262,7 +269,12 @@ def _plain_number(v: str):
 
 
 def classify_hs(ctx, args) -> ToolOutcome:
+    import re
     extra = " ".join(str(args.get(k) or "") for k in ("product_name", "material", "use"))
+    # 模型给的品名提示只能取原文里出现过的词: 本地认不出的货, 模型不能自己报一个"服装"来套税率和资质
+    seen = " ".join(str(x or "") for x in (ctx.original_text, ctx.profile.get("product_name"),
+                                           ctx.profile.get("raw"), ctx.profile.get("material"))).lower()
+    extra = " ".join(t for t in re.split(r"[\s,，、/|;；]+", extra) if t and t.lower() in seen)
     prof = dict(ctx.profile)
     if extra.strip():
         prof["product_name"] = f"{prof.get('product_name') or ''} {extra}"
@@ -280,8 +292,9 @@ def classify_hs(ctx, args) -> ToolOutcome:
 
 def _same_doc(a: str, b: str) -> bool:
     import re
-    norm = lambda t: re.sub(r"[\s()（）]|必|号|信息", "", t)  # noqa: E731
-    return norm(a) == norm(b) or norm(a) in norm(b) or norm(b) in norm(a)
+    norm = lambda t: re.sub(r"[\s()（）]|必|号", "", t)  # noqa: E731
+    # 规范化后完全相同才算同一份（"CPNP 通报号" = "CPNP通报(必)"）; "MSDS英文版" 和 "MSDS" 是两份要求
+    return norm(a) == norm(b)
 
 
 def check_compliance(ctx, args) -> ToolOutcome:

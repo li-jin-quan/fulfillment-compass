@@ -24,7 +24,9 @@
 ```bash
 git clone <仓库> && cd fulfillment-compass
 cp .env.example .env
-python -m src.config --hash "管理员密码"     # 填 ADMIN_PASSWORD_HASH
+# 哈希里有 $, Docker Compose 会把它当变量展开、截断哈希: .env 里的哈希和 USERS_JSON 一律用单引号包起来
+python -m src.config --hash "管理员密码"     # 填 ADMIN_PASSWORD_HASH='...'
+
 python -m src.config --hash "评委测试密码"   # 填进 USERS_JSON 的 judge
 python -m src.config --hash "客户测试密码"   # 填进 USERS_JSON 的 buyer
 python -c "import secrets; print(secrets.token_hex(32))"   # 填 SESSION_SECRET
@@ -48,7 +50,7 @@ DECISIONS_DB=var/decisions.db python -m src.store --migrate data/decisions.db
 ## 三、投产前检查清单（一条都别跳）
 
 1. `APP_ENV=production`（仓库公开，demo 模式的内置演示密码不安全）
-2. `ADMIN_PASSWORD_HASH`、`USERS_JSON` 里的哈希都是现生成的；测试账号的 `max_sessions` 调大到评委人数以上
+2. `ADMIN_PASSWORD_HASH`、`USERS_JSON` 里的哈希都是现生成的，并且在 `.env` 里用单引号包住（否则启动会报"哈希格式不对"）；测试账号的 `max_sessions` 调大到评委人数以上
 3. `SESSION_SECRET` 至少 32 字符、固定写在 `.env`（每次随机会让所有人掉线）
 4. 前面有 nginx 时 `TRUST_PROXY=1`；没有反代时保持 0
 5. `curl -I https://你的域名/api/health` 看响应头：HSTS / CSP / nosniff / X-Frame-Options

@@ -251,6 +251,46 @@ n2 = store.migrate(_old)
 rows = json.dumps(store.stats()["recent"], ensure_ascii=False)
 check("旧库迁移条数", n1 == 2 and n2 == 0, (n1, n2))
 check("迁移时脱敏", "华诚" not in rows and "13800138000" not in rows and "文件导入（.xlsx）" in rows, rows[:300])
+store.record({"text": "最新的一票 发美国"}, None, 1, source="text", ok=False)
+_old2 = os.path.join(_d, "old2.db")   # 新记录之后再迁入一批更早的旧记录: 它们 id 更大, 但时间更早
+with sqlite3.connect(_old2) as c:
+    c.execute("""CREATE TABLE decisions (id INTEGER PRIMARY KEY AUTOINCREMENT, ts REAL, source TEXT, input TEXT,
+                 category TEXT, destination TEXT, hs_code TEXT, engine TEXT, channels TEXT, total_usd REAL,
+                 elapsed_ms INTEGER, ok INTEGER)""")
+    for i in range(12):
+        c.execute("INSERT INTO decisions (ts,source,input,category,destination,hs_code,engine,channels,total_usd,"
+                  "elapsed_ms,ok) VALUES (?,'text','很早的一票','耳机','美国','8518','rule','[]',1,1,1)", (10 + i,))
+store.migrate(_old2)
+check("最近记录按时间排, 迁入的旧记录不挤掉新记录", "最新的一票" in store.stats()["recent"][0]["input"],
+      store.stats()["recent"][0])
+
+print("[12] 第二轮回归 · 单价写法、外币、部署配置")
+p = parser_agent.parse("一件T恤 30美元 3kg 发美国")
+check("'一件T恤 30美元' 货值 30", p["value_usd"] == 30, p["value_usd"])
+p = parser_agent.parse("500箱 20美元/箱 发美国")
+check("'20美元/箱' 是单价", p["value_usd"] == 10000, p["value_usd"])
+p = parser_agent.parse("货值30000欧元 100kg 发德国")
+check("欧元不当美元, 标待确认", "value_usd" in p["inferred_fields"] and "欧元" in p["parse_note"],
+      (p["value_usd"], p["inferred_fields"]))
+from src import config as _config  # noqa: E402
+_saved = os.environ.get("ADMIN_PASSWORD_HASH")
+os.environ["ADMIN_PASSWORD_HASH"] = "pbkdf2_sha256$240000"   # 模拟被 Compose 展开截断
+try:
+    _config.Config()
+    check("截断的哈希拒绝启动并提示单引号", False, "没报错")
+except _config.ConfigError as e:
+    check("截断的哈希拒绝启动并提示单引号", "单引号" in str(e), str(e))
+finally:
+    if _saved is None:
+        os.environ.pop("ADMIN_PASSWORD_HASH", None)
+    else:
+        os.environ["ADMIN_PASSWORD_HASH"] = _saved
+os.environ["ADMIN_PASSWORD_HASH"] = _config.hash_password("valid-password-1")
+check("正常哈希可以启动", _config.Config().password_hash.startswith("pbkdf2_sha256$"))
+if _saved is None:
+    os.environ.pop("ADMIN_PASSWORD_HASH", None)
+else:
+    os.environ["ADMIN_PASSWORD_HASH"] = _saved
 
 print()
 print(f"通过 {len(PASSED)} / 失败 {len(FAILED)}")

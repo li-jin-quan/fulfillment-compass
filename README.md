@@ -52,11 +52,11 @@ python src/main.py --file data/test_invoice.xlsx --agent
 ## 测试
 
 ```bash
-python tests/test_pipeline.py   # 业务流水线与回归（70）
+python tests/test_pipeline.py   # 业务流水线与回归（76）
 python tests/test_api.py        # 登录、会话、安全头、限流、落库（47）
 python tests/test_privacy.py    # 识别、脱敏还原、白名单、出站口、注入（176）
 python tests/test_zhihu.py      # 知乎开放平台客户端（80）
-python tests/test_agent.py      # agent 规划、重规划、追问、注入、零泄露、角色、接口（138）
+python tests/test_agent.py      # agent 规划、重规划、追问、注入、零泄露、角色、接口（154）
 ```
 
 不联网、不需要真密钥：模型和知乎接口都用假实现回放。
