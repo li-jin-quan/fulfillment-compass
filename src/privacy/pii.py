@@ -76,9 +76,10 @@ class Finding:
     text: str = field(repr=False)
 
 
-_SEPARATOR_CHAR = rf"(?:{SPACE}|[:：#.])"
+# 表格行会被拼成 "字段 | 值", 竖线也算分隔符
+_SEPARATOR_CHAR = rf"(?:{SPACE}|[:：#.|｜])"
 _LABEL_SEPARATOR = rf"{_SEPARATOR_CHAR}*"
-_COLON = rf"{SPACE}*[:：]{SPACE}*"
+_COLON = rf"{SPACE}*[:：|｜]{SPACE}*"
 _LATIN_LEFT = r"(?<![A-Za-z])"
 _CODE_LEFT = r"(?<![A-Za-z0-9])"
 _CODE_RIGHT = r"(?![A-Za-z0-9])"
@@ -170,6 +171,7 @@ _RULES = tuple((kind, re.compile(pattern), validate) for kind, pattern, validate
 _AMOUNT_NUMBER = re.compile(rf"(?<![\d.]){NUMBER}[万wW]?")
 _CURRENCY_SUFFIX = re.compile(rf"{SPACE}*(?:美元|美金|元|块|欧元|(?i:USD|RMB|CNY|EUR)(?![A-Za-z]))")
 _PRIORITY = {kind: i for i, kind in enumerate(KINDS)}
+_LEAD_FUNCTION_CHARS = "帮给替为向跟和与问找让请把从往"
 
 
 def scan(text: str) -> list[Finding]:
@@ -190,6 +192,18 @@ def scan(text: str) -> list[Finding]:
         if suffix:
             start, end = match.start(), suffix.end()
             candidates.append(Finding("AMOUNT", start, end, text[start:end]))
+
+    # 行业词规则会把前面的"帮/给/找…"一起吞进公司名（"帮深圳华诚电子"）, 去掉这些虚词
+    trimmed = []
+    for hit in candidates:
+        if hit.kind == "COMPANY":
+            start = hit.start
+            while hit.end - start > 4 and text[start] in _LEAD_FUNCTION_CHARS:
+                start += 1
+            if start != hit.start:
+                hit = Finding("COMPANY", start, hit.end, text[start:hit.end])
+        trimmed.append(hit)
+    candidates = trimmed
 
     if not candidates:
         return []

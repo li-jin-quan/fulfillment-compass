@@ -82,8 +82,8 @@ def restock(profile: dict, chosen: dict = None, feasible: list = None, month: in
         "reorder_point": reorder_point,
         "lead_days": lead,
         "split": split,
-        "logic": (f"日销约 {daily:.0f} 件 | 在途 {lead} 天消耗 {in_transit} 件 | "
-                  f"安全库存 {safety_weeks} 周（{safety} 件）| 库存降到 {reorder_point} 件时下下一批"),
+        "logic": (f"本批 {qty} 件按 30 天卖完估算, 日销约 {daily:.0f} 件 | 补货在途 {lead} 天要消耗 {in_transit} 件 | "
+                  f"安全库存 {safety_weeks} 周（{safety} 件）| 海外仓库存（含在途）降到 {reorder_point} 件时下下一批"),
         "basis": (f"销售周期 {CYCLE_DAYS} 天 + 在途 {lead} 天（{name}）+ 分品类安全库存; "
                   f"demo 规则, 未接销量预测"),
     }

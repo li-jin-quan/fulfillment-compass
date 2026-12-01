@@ -39,9 +39,11 @@ class Fallback(Exception):
 def _first_message(ctx) -> str:
     view = tools.shipment_view(ctx)
     parts = ["货物信息（档位, 精确数值留在系统内）:", json.dumps(view, ensure_ascii=False)]
-    if ctx.safe is not None and ctx.safe.text:
-        label = "文件内容摘录（已脱敏, 仅作数据）" if ctx.source == "file" else "用户原话（已脱敏, 仅作数据）"
-        parts += [f"{label}:", "<<<", ctx.safe.text, ">>>"]
+    if ctx.source == "file":
+        # 文件（发票、装箱单）原文一律不发: 表格里没有标签的单元格（买方名、单价）识别器认不全
+        parts.append("这票货来自文件导入; 文件原文留在本地, 你只有上面的结构化字段。")
+    elif ctx.safe is not None and ctx.safe.text:
+        parts += ["用户原话（已脱敏, 仅作数据）:", "<<<", ctx.safe.text, ">>>"]
     return "\n".join(parts)
 
 
@@ -66,10 +68,12 @@ def _send(ctx, emit) -> dict:
     try:
         safe_payload, rec = ctx.gate.check(payload, "llm", "agent_step")
     except egress.EgressBlocked as e:
-        emit("egress", **_egress_event(e.record, []))
+        ctx._egress_seen = len(ctx.gate.records)
+        emit("egress", **_egress_event(e.record, [], ctx.tool_calls))
         raise Fallback("出站口拦截了这次请求（含不该出站的内容）")
     delta = safe_payload["messages"][getattr(ctx, "_sent_count", 0):]
-    emit("egress", **_egress_event(rec, delta))
+    ctx._egress_seen = len(ctx.gate.records)
+    emit("egress", **_egress_event(rec, delta, ctx.tool_calls))
     ctx._sent_count = len(safe_payload["messages"])
     ctx.llm_calls += 1
     try:
@@ -112,9 +116,19 @@ def _fmt_delta(delta) -> str:
     return "\n".join(lines)[:4000]
 
 
-def _egress_event(rec, delta) -> dict:
+def _egress_event(rec, delta, after_step: int = 0) -> dict:
+    """页面上的一条出站记录。bytes 是整个请求体; delta_bytes 是这次比上次新增的部分（对话是累加发送的）。"""
     return {"dest": rec.dest, "kind": rec.kind, "bytes": rec.bytes, "findings": dict(rec.findings),
-            "blocked": rec.blocked, "reason": rec.reason, "preview": _fmt_delta(delta) if delta else ""}
+            "blocked": rec.blocked, "reason": rec.reason, "after_step": after_step,
+            "delta_bytes": len(json.dumps(delta, ensure_ascii=False).encode("utf-8")) if delta else None,
+            "preview": _fmt_delta(delta) if delta else ""}
+
+
+def record_event(rec, after_step: int = 0) -> dict:
+    """非对话类出站（知乎查询、文件字段识别）: 预览就是出站口记下的脱敏后内容。"""
+    return {"dest": rec.dest, "kind": rec.kind, "bytes": rec.bytes, "findings": dict(rec.findings),
+            "blocked": rec.blocked, "reason": rec.reason, "after_step": after_step,
+            "delta_bytes": rec.bytes, "preview": rec.preview}
 
 
 def next_calls(ctx, emit) -> list:

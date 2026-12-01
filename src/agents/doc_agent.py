@@ -6,7 +6,7 @@
 
   1. 全部先在本地读: openpyxl / pdfplumber / 标准库; 图片走本地 OCR（RapidOCR）, 原图绝不出站。
   2. 本地用表头映射 + 正则抽字段。抽全了就不调用模型。
-  3. 本地抽不全、而且配了模型时, 才把文本"占位符化"后发给模型:
+  3. 本地抽不全、配了模型、并且显式设了 FILE_LLM_EXTRACT=1 时, 才把文本"占位符化"后发给模型（默认关闭, 缺字段就追问）:
        公司、联系人、电话、账号、单据号、地址、金额 -> [COMPANY_1] 这类占位符;
        其余数字 -> [N_1] [N_2] ...
      模型只回答"数量是哪个占位符、货值是哪个占位符", 真实数字在本地按映射表还原。
@@ -321,7 +321,9 @@ def import_file(path: str, gate=None) -> dict:
         order.setdefault(k, v)
     extract_by = f"{how}+本地规则"
     missing = [k for k in ("product_name", "quantity", "value_usd", "weight_kg") if not order.get(k)]
-    if missing and gate is not None and llm_client.enabled():
+    # 模型抽取默认关闭: 即便占位符化, 表格里没有标签的单元格（买方名等）也可能漏识别。
+    # 显式设 FILE_LLM_EXTRACT=1 才开; 默认缺的字段交给 agent 追问用户。
+    if missing and gate is not None and llm_client.enabled() and os.environ.get("FILE_LLM_EXTRACT") == "1":
         got = _extract_by_llm(text, gate)
         if got:
             for k in missing:
@@ -331,6 +333,16 @@ def import_file(path: str, gate=None) -> dict:
 
     if not order.get("product_name"):
         raise SystemExit("文件里的关键字段（品名）没认出来。把品名/数量/货值/重量/目的国补进文件表头里再试。")
+
+    # 币种: 表格里写了 CNY / 人民币 就按快照汇率折美元; 其他非美元币种不瞎换, 标成待确认交给 agent 追问
+    cur = str(order.get("currency") or "").strip().upper()
+    currency_note = ""
+    if order.get("value_usd") and cur in ("CNY", "RMB", "人民币", "¥", "￥", "元"):
+        order["value_usd"] = round(float(order["value_usd"]) / parser_agent.CNY_PER_USD, 2)
+        currency_note = f"货值由人民币按 {parser_agent.CNY_PER_USD} 折美元"
+    elif order.get("value_usd") and cur and cur not in ("USD", "US$", "$", "美元", "美金"):
+        currency_note = f"文件币种是 {cur}, 未换算, 货值待确认"
+        order.pop("value_usd", None)
 
     dest = str(order.get("destination", "")).strip()
     for std, names in DEST_ALIASES.items():
@@ -356,5 +368,7 @@ def import_file(path: str, gate=None) -> dict:
     profile["raw"] = text  # 只在本地: 单证状态识别用
     profile["source_file"] = os.path.basename(path)
     profile["extract_by"] = extract_by
+    if currency_note:
+        profile["parse_note"] = currency_note
     profile["order_detail"] = {k: v for k, v in order.items() if k != "unit_price"}
     return profile

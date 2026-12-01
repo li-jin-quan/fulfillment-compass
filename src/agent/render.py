@@ -12,7 +12,8 @@ import math
 from src import cost_engine
 from src.agents import ops_agent
 
-HONEST = "辅助决策建议, 不替代报关行, 不出具法律效力报关单, 不承诺税率结果; 渠道与规则为合成演示数据"
+HONEST = ("以上仅为辅助决策参考，不替代报关行，不出具法律效力报关单，不承诺最终税率与查验结果；"
+          "演示中的渠道报价、协议底价与规则均为模拟数据。")
 
 
 def _round_up(x: float, step: int = 50) -> int:

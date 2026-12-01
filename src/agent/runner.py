@@ -13,6 +13,7 @@ agent 驱动：建上下文 -> 循环（模型或本地规划选下一步 -> 校
   final       决策卡
   error       出错
 """
+import re
 import threading
 import time
 
@@ -21,6 +22,9 @@ from src.knowledge import private_store
 from src import llm_client
 from . import planner_llm, planner_local, policy, render, tools
 from .context import MAX_REJECTS, RunContext
+
+# 独立数字: 前后不挨字母/数字/下划线/小数点, 也不在占位符方括号里
+_FILE_NUM = re.compile(r"(?<![\w.\[［])\d+(?:[.,]\d+)*(?![\w\]］.])")
 
 RUN_TTL = 15 * 60
 MAX_RUNS = 500
@@ -56,6 +60,9 @@ def new_context(profile: dict, user: str, role: str, tier: str = "standard", sou
     gate = gate or egress.EgressGate(secrets=kb.secret_strings(), numeric_secrets=kb.secret_numbers())
     raw_for_model = file_text if source == "file" else original_text
     safe = safe_fields.safe_text(raw_for_model, max_len=400 if source == "file" else 600)
+    if source == "file":
+        # 表格里的数字常常是单价、金额（表头和数值不在同一格, 金额规则认不出来）: 文件摘录里的独立数字一律遮掉
+        safe.text = _FILE_NUM.sub("[NUM]", safe.text)
     inj = injection.detect(raw_for_model)
     ctx = RunContext(user=user, role=role if role in ("internal", "customer") else "customer", tier=tier or "standard",
                      kb=kb, gate=gate, profile=profile, original_text=original_text, safe=safe,
@@ -105,9 +112,14 @@ def drive(ctx: RunContext):
     if not ctx.events:
         em("start", run_id=ctx.run_id, engine=ctx.engine, model=ctx.model, kb_version=ctx.kb.version,
            source=ctx.source, file_name=ctx.file_name,
-           safe_text=ctx.safe.text if ctx.safe else "", redactions=dict(ctx.safe.counts) if ctx.safe else {},
+           safe_text=(ctx.safe.text if ctx.safe and ctx.source == "text" else ""),
+           redactions=(dict(ctx.safe.counts) if ctx.safe and ctx.source == "text" else {}),
            injection=ctx.injection, original=ctx.original_text[:600], spans=_spans(ctx.original_text[:600]),
            shipment=tools.shipment_view(ctx))
+        # 运行开始前已经发生的出站（文件导入时的字段识别）也上页面
+        for rec in ctx.gate.records[getattr(ctx, "_egress_seen", 0):]:
+            em("egress", **planner_llm.record_event(rec, 0))
+        ctx._egress_seen = len(ctx.gate.records)
         yield from flush()
 
     intel_ok = tools.zhihu_client().enabled() or _has_snapshot()
@@ -224,15 +236,17 @@ def _execute(ctx, em, name, args, call_id=None):
     try:
         out = tools.run_tool(ctx, name, clean)
     except Exception as e:  # noqa: BLE001  工具异常不能拖垮运行
+        _emit_new_egress(ctx, em, step)
         view = {"error": "工具执行出错"}
         em("tool_result", step=step, tool=name, label=f"工具出错: {type(e).__name__}", view=view, ok=False)
         if call_id:
             planner_llm.add_result(ctx, call_id, name, view)
         return "error"
     ms = int((time.time() - t0) * 1000)
+    _emit_new_egress(ctx, em, step)
     if out.pause:
         em("ask", step=step, field=ctx.pending["field"], question=ctx.pending["question"],
-           options=ctx.pending["options"], run_id=ctx.run_id)
+           options=ctx.pending["options"], ask_id=ctx.pending["ask_id"], run_id=ctx.run_id)
         return "pause"
     em("tool_result", step=step, tool=name, label=out.label, view=out.view, local=out.local, ms=ms,
        ok="error" not in out.view, alerts=out.alerts)
@@ -248,6 +262,13 @@ def _execute(ctx, em, name, args, call_id=None):
     if name == "submit_decision" and ctx.submission:
         ctx.done = True
     return "ok"
+
+
+def _emit_new_egress(ctx, em, step):
+    """工具执行期间产生的出站（知乎查询）推到页面的出站审查里。"""
+    for rec in ctx.gate.records[getattr(ctx, "_egress_seen", 0):]:
+        em("egress", **planner_llm.record_event(rec, step))
+    ctx._egress_seen = len(ctx.gate.records)
 
 
 def _finish_local(ctx, em, note: str = ""):

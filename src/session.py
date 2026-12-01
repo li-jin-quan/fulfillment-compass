@@ -43,7 +43,8 @@ def init_db():
                     expires_at  REAL NOT NULL,
                     revoked     INTEGER NOT NULL DEFAULT 0,
                     role        TEXT NOT NULL DEFAULT 'internal',
-                    tier        TEXT NOT NULL DEFAULT 'standard'
+                    tier        TEXT NOT NULL DEFAULT 'standard',
+                    cred        TEXT NOT NULL DEFAULT ''
                 )
             """)
             # 老库升级: 补 role / tier 两列
@@ -52,12 +53,14 @@ def init_db():
                 c.execute("ALTER TABLE sessions ADD COLUMN role TEXT NOT NULL DEFAULT 'internal'")
             if "tier" not in cols:
                 c.execute("ALTER TABLE sessions ADD COLUMN tier TEXT NOT NULL DEFAULT 'standard'")
+            if "cred" not in cols:
+                c.execute("ALTER TABLE sessions ADD COLUMN cred TEXT NOT NULL DEFAULT ''")
             c.execute("CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user)")
             c.execute("CREATE INDEX IF NOT EXISTS idx_sessions_exp ON sessions(expires_at)")
 
 
 def issue(user: str, ip: str = "", cfg: config.Config = None, role: str = "internal",
-          tier: str = "standard", max_sessions: int = 1) -> str:
+          tier: str = "standard", max_sessions: int = 1, cred: str = "") -> str:
     """登录成功发一个新 token（每次都是新 token, 防会话固定）。
     同一账号同时在线超过 max_sessions 个时, 最早的那些作废。
     多位评委共用一个测试账号时把 max_sessions 调大, 就不会互相踢下线。"""
@@ -74,10 +77,10 @@ def issue(user: str, ip: str = "", cfg: config.Config = None, role: str = "inter
                 c.execute("UPDATE sessions SET revoked=1 WHERE token_hash=?", (h,))
             c.execute(
                 """INSERT INTO sessions
-                   (token_hash, user, ip, created_at, last_seen, expires_at, revoked, role, tier)
-                   VALUES (?,?,?,?,?,?,0,?,?)""",
+                   (token_hash, user, ip, created_at, last_seen, expires_at, revoked, role, tier, cred)
+                   VALUES (?,?,?,?,?,?,0,?,?,?)""",
                 (_fingerprint(token), user, ip, now, now,
-                 now + cfg.session_max_hours * 3600, role, tier),
+                 now + cfg.session_max_hours * 3600, role, tier, cred),
             )
     return token
 
@@ -92,7 +95,7 @@ def resolve(token: str, cfg: config.Config = None) -> dict | None:
     with _lock:
         with sqlite3.connect(DB_PATH, timeout=10) as c:
             row = c.execute(
-                """SELECT user, ip, created_at, last_seen, expires_at, role, tier
+                """SELECT user, ip, created_at, last_seen, expires_at, role, tier, cred
                    FROM sessions
                    WHERE token_hash=? AND revoked=0 AND expires_at>? AND last_seen>?""",
                 (_fingerprint(token), now, idle_cut),
@@ -104,7 +107,7 @@ def resolve(token: str, cfg: config.Config = None) -> dict | None:
     return {
         "user": row[0], "ip": row[1],
         "created_at": row[2], "last_seen": row[3], "expires_at": row[4],
-        "role": row[5] or "internal", "tier": row[6] or "standard",
+        "role": row[5] or "internal", "tier": row[6] or "standard", "cred": row[7] or "",
     }
 
 

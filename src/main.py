@@ -30,7 +30,12 @@ def decide(text: str, profile: dict = None) -> dict:
     agent 模式（会追问、会重规划、带出站审计）见 src/agent/。"""
     if profile is None:
         profile = parser_agent.parse(text)
-    feasible = channel_agent.feasible(profile)
+    # 私有规则（停收、调价、加时效）对兼容接口同样生效; 这里只用公开渠道, 输出格式不变
+    from src.knowledge import private_store
+    usable, _, _ = private_store.snapshot().apply_channels(profile)
+    public = [c for c in usable if not c.get("private_channel")]
+    pool, notes = channel_agent.eligible(profile, channels=public)
+    feasible = channel_agent.score(profile, pool, None, notes)
     channels = feasible[:3]
     chosen = channels[0] if channels else None
     customs = customs_agent.precheck(profile)
@@ -99,7 +104,7 @@ def _fmt(card: dict) -> str:
     lines.append("")
     lines.append("④ 海外仓补货")
     rs = d["④海外仓补货"]
-    lines.append(f"   建议备货 {rs['suggest_qty']} 件 | {rs['split']}")
+    lines.append(f"   海外仓目标库存(含在途) {rs['suggest_qty']} 件 | {rs['split']}")
     lines.append(f"   算法: {rs['logic']}")
     fx = d["⑤结汇窗口"]
     lines.append("⑤ 结汇窗口")
@@ -478,6 +483,8 @@ else:
                 return JSONResponse({"detail": "这次运行已经过期, 重新提交一次"}, status_code=404)
             if not ctx.pending:
                 return JSONResponse({"detail": "这次运行没有在等回答"}, status_code=409)
+            if str(payload.get("ask_id") or "") != ctx.pending.get("ask_id"):
+                return JSONResponse({"detail": "这道题已经回答过了, 或者不是当前的问题"}, status_code=409)
             value = str(payload.get("value") or "").strip()[:100]
             if not value:
                 return JSONResponse({"detail": "回答不能为空"}, status_code=400)

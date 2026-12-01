@@ -46,8 +46,8 @@ def _slow_refs(ctx):
 def next_action(ctx, intel_available: bool = True):
     p = ctx.profile
 
-    # 1. 关键信息缺失先问（只问文字输入; 文件导入缺字段会在卡片上标出来）
-    if ctx.source == "text" and len(ctx.asks) < MAX_ASKS:
+    # 1. 关键信息缺失先问（文字输入和文件导入都问; 文件原文不发给模型, 认不出的字段只能问人）
+    if len(ctx.asks) < MAX_ASKS:
         for f in ASK_ORDER:
             if f in p.get("inferred_fields", []) and not _asked(ctx, f):
                 q, opts = tools.ASK_DEFAULTS[f]

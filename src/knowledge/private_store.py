@@ -154,7 +154,7 @@ class Snapshot:
         out = [self.canary]
         for ch in self.channels:
             p = ch.get("_private") or {}
-            out += [p.get("carrier", ""), p.get("internal_note", "")]
+            out += [p.get("carrier", ""), p.get("internal_note", ""), p.get("internal_id", "")]
         for r in self.rules:
             out.append(r.get("internal_note", ""))
         return [s for s in out if s and len(s) >= 4]
@@ -187,6 +187,7 @@ class Snapshot:
             "gross_margin_usd": margin,
             "margin_pct": round(margin / price * 100, 1) if price else 0.0,
             "carrier": p.get("carrier", ""),
+            "internal_id": p.get("internal_id", ""),
             "internal_note": p.get("internal_note", ""),
         }
 
@@ -206,10 +207,13 @@ def snapshot(today: date = None) -> Snapshot:
             c["_private"] = dict(priv[ch["id"]])
         channels.append(c)
     for pc in book.get("private_channels", []):
+        # 私有渠道对外（客户、模型）只用审核过的 public_name; 内部编号和其余私有字段只在 _private 里
         c = {k: v for k, v in pc.items()
-             if k not in ("carrier", "base_cost_per_kg", "carrier_rebate_pct", "internal_note")}
+             if k not in ("id", "public_name", "carrier", "base_cost_per_kg", "carrier_rebate_pct", "internal_note")}
+        c["id"] = pc.get("public_name") or pc["id"]
         c["_private"] = {k: pc[k] for k in ("carrier", "base_cost_per_kg", "carrier_rebate_pct", "internal_note")
                          if k in pc}
+        c["_private"]["internal_id"] = pc["id"]
         c["private_channel"] = True
         channels.append(c)
     rules = rules_doc.get("rules", [])

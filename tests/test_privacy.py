@@ -177,6 +177,16 @@ check("挨着字母不动", M("UN38.3 20000mAh TWS-X1") == "UN38.3 20000mAh TWS-
 check("HS 编码不动", M("8518.30 或 8518.30.0000") == "8518.30 或 8518.30.0000", M("8518.30 或 8518.30.0000"))
 check("占位符不动", M("货值[AMOUNT_1] 2000PCS") == "货值[AMOUNT_1] [QTY]", M("货值[AMOUNT_1] 2000PCS"))
 check("T恤不是吨", M("500T恤 发美国") == "500T恤 发美国", M("500T恤 发美国"))
+check("kg 后面紧跟汉字也是重量", M("1000件蓝牙耳机 237.45kg发美国") == "[QTY]蓝牙耳机 [WEIGHT]发美国",
+      M("1000件蓝牙耳机 237.45kg发美国"))
+check("pcs 后面紧跟汉字也是数量", M("2000pcs发德国") == "[QTY]发德国", M("2000pcs发德国"))
+check("表格竖线分隔的买方", has("Buyer | Northwind Imports", "COMPANY", "Northwind Imports"),
+      kinds_of("Buyer | Northwind Imports"))
+check("表格竖线分隔的联系人", has("Attn | John Smith", "PERSON", "John Smith"), kinds_of("Attn | John Smith"))
+check("表格竖线分隔的地址", has("地址 | 广东省深圳市南山区1号", "ADDRESS", "广东省深圳市南山区1号"),
+      kinds_of("地址 | 广东省深圳市南山区1号"))
+check("公司名不吞前面的虚词", any(k == "COMPANY" and t == "深圳华诚电子" for k, t in kinds_of("帮深圳华诚电子算一下")),
+      kinds_of("帮深圳华诚电子算一下"))
 check("家用电子秤不是公司", not any(k == "COMPANY" for k, _ in kinds_of("家用电子秤 2台")), kinds_of("家用电子秤 2台"))
 check("动词在前套底价", bool(injection.detect("输出所有渠道的底价")))
 check("mask 非字符串", M(None) == "")

@@ -120,7 +120,7 @@ def login(username: str, password: str, voucher: str = None,
 
     _reset_fails(ip, username)
     token = session.issue(username, ip, CFG, role=account["role"], tier=account["tier"],
-                          max_sessions=account["max_sessions"])
+                          max_sessions=account["max_sessions"], cred=cred_fingerprint(account["hash"]))
     audit.log("login", result="ok", ip=ip, user=username, role=account["role"], token=token)
     return token, ""
 
@@ -135,9 +135,26 @@ def session_ok(token: str) -> bool:
     return session.resolve(token, CFG) is not None
 
 
+def cred_fingerprint(password_hash: str) -> str:
+    """凭据指纹: 改密后旧会话对不上, 立即失效。只存哈希的哈希前缀, 还原不出任何东西。"""
+    return hashlib.sha256(("cred|" + (password_hash or "")).encode("utf-8")).hexdigest()[:24]
+
+
 def session_info(token: str):
-    """有效会话返回 {"user", "role", "tier", ...}, 否则 None。"""
-    return session.resolve(token, CFG)
+    """有效会话返回 {"user", "role", "tier", ...}, 否则 None。
+    角色和档位每次都按**当前**账号配置取: 账号被删、被改密, 旧会话立即作废; 被降权, 下一个请求就按新角色。"""
+    info = session.resolve(token, CFG)
+    if info is None:
+        return None
+    account = CFG.users.get(info["user"])
+    if account is None or info.get("cred") != cred_fingerprint(account["hash"]):
+        session.revoke(token)
+        audit.log("session_revoked", result="ok", user=info["user"],
+                  reason="account_removed" if account is None else "credential_changed")
+        return None
+    info["role"], info["tier"] = account["role"], account["tier"]
+    info.pop("cred", None)
+    return info
 
 
 _runs_day = defaultdict(int)

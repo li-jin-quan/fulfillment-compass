@@ -184,7 +184,9 @@ def ask_user(ctx, args) -> ToolOutcome:
     q_default, opt_default = ASK_DEFAULTS[f]
     q = (args.get("question") or q_default).strip()[:40] or q_default
     opts = [str(o).strip()[:16] for o in (args.get("options") or opt_default) if str(o).strip()][:4] or opt_default
-    ctx.pending = {"field": f, "question": q, "options": opts}
+    import secrets as _secrets
+    # ask_id: 回答必须对上这道题, 网络重试把上一题的答案发过来时不会被当成这一题的答案
+    ctx.pending = {"field": f, "question": q, "options": opts, "ask_id": _secrets.token_hex(4)}
     return ToolOutcome({}, f"追问：{q}", pause=True)
 
 
@@ -193,8 +195,18 @@ def apply_answer(ctx, value: str) -> dict:
     pend = ctx.pending or {}
     f = pend.get("field")
     v = (value or "").strip()[:100]
+    low = v.lower()
     parsed = None
-    if f == "weight_kg":
+    # 单位对不上就当没听懂（货值题答 "300kg"、重量题答 "3万美元"）
+    wrong_unit = {
+        "weight_kg": ("美元", "$", "usd", "元", "件", "个", "pcs"),
+        "value_usd": ("kg", "公斤", "千克", "吨", "件", "个", "pcs"),
+        "freight_budget_usd": ("kg", "公斤", "千克", "吨", "件", "个", "pcs"),
+        "quantity": ("kg", "公斤", "千克", "吨", "美元", "$", "usd"),
+    }.get(f, ())
+    if any(u in low for u in wrong_unit):
+        parsed = None
+    elif f == "weight_kg":
         parsed = parser_agent.detect_weight(v)
         if parsed is None:
             parsed = _plain_number(v)
@@ -227,13 +239,16 @@ def apply_answer(ctx, value: str) -> dict:
             view["value"] = parsed
         elif f == "urgency":
             view["value"] = "加急" if parsed else "不急"
-        # 重量/目的地/急不急变了, 之前的渠道和成本作废, 重新算
-        if f in ("weight_kg", "destination", "urgency", "value_usd", "freight_budget_usd"):
-            ctx.landed.clear()
-            ctx.splits.clear()
-            ctx.shortlists.clear()
-            if f == "destination":
-                ctx.compliance = None
+        # 画像变了: 之前的渠道打分、成本、分批全部作废（报价按重量算, 不能沿用旧重量）,
+        # 去重记录也清掉, 同参数重筛必须真的重算
+        ctx.landed.clear()
+        ctx.splits.clear()
+        ctx.shortlists.clear()
+        ctx.scored.clear()
+        ctx.blocked, ctx.hits_by = [], {}
+        ctx.seen_calls.clear()
+        if f in ("destination", "material"):
+            ctx.compliance, ctx.classified, ctx.hs_candidates, ctx.shipment_hits = None, False, [], []
     ctx.asks.append({**pend, "answer_band": view.get("band") or view.get("value") or view["status"],
                      "parsed": parsed})
     ctx.pending = None
@@ -263,18 +278,30 @@ def classify_hs(ctx, args) -> ToolOutcome:
     return ToolOutcome(view, label)
 
 
+def _same_doc(a: str, b: str) -> bool:
+    import re
+    norm = lambda t: re.sub(r"[\s()（）]|必|号|信息", "", t)  # noqa: E731
+    return norm(a) == norm(b) or norm(a) in norm(b) or norm(b) in norm(a)
+
+
 def check_compliance(ctx, args) -> ToolOutcome:
     code = args["hs_code"].strip()
     sample = customs_agent.sample_by_code(code)
     if sample is None and code != "待人工归类":
         return ToolOutcome({"error": "编码不在样例库, 请从 classify_hs 的候选里选"}, "编码不在样例库, 已退回")
-    c = customs_agent.build(sample, ctx.profile, "agent 归类" if ctx.engine == "llm" else "本地规划归类")
+    if not ctx.classified:
+        return ToolOutcome({"error": "先调用 classify_hs 拿候选"}, "还没归类, 已退回")
+    if code != "待人工归类" and code not in {c["hs_code"] for c in ctx.hs_candidates}:
+        return ToolOutcome({"error": "只能用 classify_hs 给出的候选编码, 或 '待人工归类'"}, "编码不在本次候选里, 已退回")
+    c = customs_agent.build(sample, ctx.profile,
+                            "模型在样例库候选里选（代码复核）" if ctx.engine == "llm" else "本地规则（样例库关键词）")
     ctx.shipment_hits = ctx.kb.shipment_hits(ctx.profile)
     for h in ctx.shipment_hits:
         if h.effect.get("risk"):
             c["inspection_risk"] = h.effect["risk"]
         for d in h.effect.get("require_docs", []):
-            if d not in c["certs"]:
+            # "CPNP 通报号" 和样例库里的 "CPNP通报(必)" 是同一件事, 不重复列
+            if not any(_same_doc(d, x) for x in c["certs"]):
                 c["certs"] = list(c["certs"]) + [d]
     ctx.compliance = c
     view = {"hs_code": c["hs_code"], "certs": c["certs"], "inspection_risk": c["inspection_risk"],
@@ -402,10 +429,12 @@ def community_intel(ctx, args, client=None) -> ToolOutcome:
         q = f"{cat} 出口{dest} {topic}"
         payload = {"query": q}
     from src.privacy import egress
-    try:
-        ctx.gate.check(payload, "zhihu", "zhihu_" + mode)
-    except egress.EgressBlocked:
-        return ToolOutcome({"status": "unavailable", "reason": "查询被出站口拦截"}, "情报查询被出站口拦截")
+    # 只有真要联网时才过出站口、留出站记录; 没配密钥时客户端只读本地快照, 什么都不会发出去
+    if client.enabled():
+        try:
+            ctx.gate.check(payload, "zhihu", "zhihu_" + mode)
+        except egress.EgressBlocked:
+            return ToolOutcome({"status": "unavailable", "reason": "查询被出站口拦截"}, "情报查询被出站口拦截")
     res = client.answer(q) if mode == "summary" else client.search(q, count=3)
     ctx.intel.append({"topic": topic, "mode": mode, "query": q, "result": res})
     if not res.ok:

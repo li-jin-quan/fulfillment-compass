@@ -163,7 +163,38 @@ def stats() -> dict:
         return {"total": 0, "ok": 0, "failed": 0, "by_engine": {}, "recent": []}
 
 
-if __name__ == "__main__":
+def migrate(old_path: str) -> int:
+    """把旧版决策库（原文、文件名明文）迁到当前库, 迁移时脱敏: 文本换成脱敏摘要, 文件名只留扩展名。
+    可重复执行: 同一时间戳 + 来源的记录不会重复写入。返回新写入的条数。"""
     init_db()
-    print("DB:", DB_PATH)
-    print(stats())
+    src = sqlite3.connect(old_path, timeout=10)
+    try:
+        rows = src.execute(
+            """SELECT ts, source, input, category, destination, hs_code, engine, channels,
+                      total_usd, elapsed_ms, ok FROM decisions ORDER BY id""").fetchall()
+    finally:
+        src.close()
+    n = 0
+    with _lock:
+        with _conn() as c:
+            have = {(r[0], r[1]) for r in c.execute("SELECT ts, source FROM decisions").fetchall()}
+            for r in rows:
+                if (r[0], r[1]) in have:
+                    continue
+                payload = {"file": r[2]} if r[1] == "file" else {"text": r[2]}
+                c.execute(
+                    """INSERT INTO decisions (ts, source, input, category, destination, hs_code, engine,
+                       channels, total_usd, elapsed_ms, ok) VALUES (?,?,?,?,?,?,?,?,?,?,?)""",
+                    (r[0], r[1], summarize_input(payload), *r[3:]))
+                n += 1
+    return n
+
+
+if __name__ == "__main__":
+    import sys as _sys
+    if len(_sys.argv) == 3 and _sys.argv[1] == "--migrate":
+        print(f"迁移 {migrate(_sys.argv[2])} 条到 {DB_PATH}（已脱敏）")
+    else:
+        init_db()
+        print("DB:", DB_PATH)
+        print(stats())

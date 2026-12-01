@@ -107,6 +107,8 @@ def verify_submission(ctx, args) -> tuple:
         problems.append(f"渠道代号 {ref or '空'} 不存在, 只能用 shortlist_channels 给出的代号")
     if hs != "待人工归类" and customs_agent.sample_by_code(hs) is None:
         problems.append("HS 编码不在样例库; 从 classify_hs 候选里选, 或填 '待人工归类'")
+    elif hs != "待人工归类" and hs not in {c["hs_code"] for c in ctx.hs_candidates}:
+        problems.append("HS 编码不在本次 classify_hs 的候选里")
     if ctx.compliance is None:
         problems.append("还没做 check_compliance")
     elif hs and hs != ctx.compliance.get("hs_code") and hs != "待人工归类":

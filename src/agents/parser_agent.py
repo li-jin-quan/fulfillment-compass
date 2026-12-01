@@ -90,6 +90,8 @@ _MONEY = re.compile(
 _VALUE_KW = re.compile(r"(货值|价值|总价|总额|货款|value)\s*[:：]?\s*(约|大约|大概)?\s*$", re.I)
 _BUDGET_KW = re.compile(r"(预算|运费控制在|运费不超过|运费不超|运费上限|budget)[^\d\n]{0,6}$", re.I)
 _BUDGET_AFTER = re.compile(r"\s*(的)?(运费)?预算")
+_UNIT_KW = re.compile(r"(单价|每件|每个|每台|每套|每双|每支|一件|一个|unit\s*price|each|per\s*unit|@)[^\d\n]{0,4}$", re.I)
+_UNIT_AFTER = re.compile(r"\s*(/|每)\s*(件|个|台|套|双|支|pcs|pc|unit)|\s*(each|per\s*unit)", re.I)
 _CNY_MARKS = {"RMB", "CNY", "¥", "￥", "人民币", "元", "块"}
 
 
@@ -101,8 +103,9 @@ def _amounts(text: str) -> list:
         prefix, num, scale, suffix = m.group(1), m.group(2), m.group(3), m.group(4)
         before = text[max(0, m.start() - 12):m.start()]
         is_budget = bool(_BUDGET_KW.search(before) or _BUDGET_AFTER.match(text[m.end():]))
+        is_unit = bool(_UNIT_KW.search(before) or _UNIT_AFTER.match(text[m.end():]))
         is_value_kw = bool(_VALUE_KW.search(before))
-        if not (prefix or suffix or is_budget or is_value_kw):
+        if not (prefix or suffix or is_budget or is_value_kw or is_unit):
             continue
         amount = _to_number(num, scale)
         note = ""
@@ -110,15 +113,22 @@ def _amounts(text: str) -> list:
                 or (suffix or "") in _CNY_MARKS:
             amount = round(amount / CNY_PER_USD, 2)
             note = f"人民币按 {CNY_PER_USD} 折美元"
-        out.append(("budget" if is_budget else "value", amount, note))
+        out.append(("budget" if is_budget else ("unit" if is_unit and not is_value_kw else "value"), amount, note))
     return out
 
 
 def detect_value(text: str):
-    """货值。返回 (美元, 说明); 认不出返回 (None, "")。$30,000 / 5万美元 / 货值19000 USD / 20万元 都认。"""
-    for kind, amount, note in _amounts(text):
+    """整票货值。返回 (美元, 说明); 认不出返回 (None, "")。$30,000 / 5万美元 / 货值19000 USD / 20万元 都认。
+    "单价20美元" 是单价不是货值; 只有单价时按 单价 × 数量 估算并写明。"""
+    amounts = _amounts(text)
+    for kind, amount, note in amounts:
         if kind == "value":
             return amount, note
+    unit = next(((a, n) for k, a, n in amounts if k == "unit"), None)
+    qty = detect_quantity(text)
+    if unit and qty:
+        note = "货值按单价 × 数量估算" + (f"; {unit[1]}" if unit[1] else "")
+        return round(unit[0] * qty, 2), note
     return None, ""
 
 

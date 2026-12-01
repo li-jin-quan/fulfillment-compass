@@ -9,6 +9,7 @@
 import os
 import sys
 
+import json
 import tempfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -216,6 +217,40 @@ r = subprocess.run([sys.executable, "-c",
                    capture_output=True, text=True, timeout=60)
 check("命令行不装 Pillow/FastAPI 也能跑", r.returncode == 0 and "决策卡" in r.stdout, r.stderr[-300:])
 check("测试库在临时目录", not os.environ["DECISIONS_DB"].startswith(os.path.join(ROOT, "data")))
+
+print("[11] 审查回归 · 单价与总价、币种、旧库迁移")
+p = parser_agent.parse("1000件蓝牙耳机 单价20美元，总货值20000美元 200kg 发美国")
+check("单价不当货值", p["value_usd"] == 20000, p["value_usd"])
+p = parser_agent.parse("1000件蓝牙耳机 单价20美元 200kg 发美国")
+check("只有单价按单价×数量估", p["value_usd"] == 20000 and "单价" in p["parse_note"], (p["value_usd"], p["parse_note"]))
+_d = tempfile.mkdtemp(prefix="fc-cur-")
+_cny = os.path.join(_d, "cny.csv")
+with open(_cny, "w", encoding="utf-8") as f:
+    f.write("品名,数量,总金额,币种,毛重,目的国\n蓝牙耳机,1000,71200,CNY,200,美国\n")
+prof = doc_agent.import_file(_cny)
+check("表格人民币折美元", abs(prof["value_usd"] - 10000) < 0.01, prof["value_usd"])
+_eur = os.path.join(_d, "eur.csv")
+with open(_eur, "w", encoding="utf-8") as f:
+    f.write("品名,数量,总金额,币种,毛重,目的国\n蓝牙耳机,1000,9000,EUR,200,德国\n")
+prof = doc_agent.import_file(_eur)
+check("其他币种不瞎换, 标待确认", "value_usd" in prof["inferred_fields"], prof["inferred_fields"])
+import sqlite3  # noqa: E402
+from src import store  # noqa: E402
+_old = os.path.join(_d, "old.db")
+with sqlite3.connect(_old) as c:
+    c.execute("""CREATE TABLE decisions (id INTEGER PRIMARY KEY AUTOINCREMENT, ts REAL, source TEXT, input TEXT,
+                 category TEXT, destination TEXT, hs_code TEXT, engine TEXT, channels TEXT, total_usd REAL,
+                 elapsed_ms INTEGER, ok INTEGER)""")
+    c.execute("INSERT INTO decisions (ts,source,input,category,destination,hs_code,engine,channels,total_usd,"
+              "elapsed_ms,ok) VALUES (1,'text','帮深圳华诚电子李总(13800138000)算 货值5万美元','耳机','美国','8518',"
+              "'rule','[]',1,1,1)")
+    c.execute("INSERT INTO decisions (ts,source,input,category,destination,hs_code,engine,channels,total_usd,"
+              "elapsed_ms,ok) VALUES (2,'file','苏州华诚电子贸易有限公司_发票.xlsx','耳机','美国','8518','rule','[]',1,1,1)")
+n1 = store.migrate(_old)
+n2 = store.migrate(_old)
+rows = json.dumps(store.stats()["recent"], ensure_ascii=False)
+check("旧库迁移条数", n1 == 2 and n2 == 0, (n1, n2))
+check("迁移时脱敏", "华诚" not in rows and "13800138000" not in rows and "文件导入（.xlsx）" in rows, rows[:300])
 
 print()
 print(f"通过 {len(PASSED)} / 失败 {len(FAILED)}")

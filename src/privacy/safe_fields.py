@@ -138,9 +138,11 @@ _NUMBER_TOKEN = re.compile(
 )
 _HS_DECIMAL = re.compile(r"\d{4}\.\d{2}")
 _UNIT_RIGHT = rf"(?![A-Za-z{HAN}])"
+# 多字母单位只要后面不是英文字母就算（"237kg发美国" 里的 kg 是单位）; 单字母 t 后面还不能是汉字（"500T恤"）
+_LATIN_RIGHT = r"(?![A-Za-z])"
 _UNITS = re.compile(
-    rf"{SPACE}*(?:(?P<weight>公斤|千克|吨|(?ai:kgs?|t){_UNIT_RIGHT})"
-    rf"|(?:件|个|台|套|支|双|只|箱|托|(?ai:pcs?|sets?){_UNIT_RIGHT}))"
+    rf"{SPACE}*(?:(?P<weight>公斤|千克|吨|(?ai:kgs?){_LATIN_RIGHT}|(?ai:t){_UNIT_RIGHT})"
+    rf"|(?:件|个|台|套|支|双|只|箱|托|(?ai:pcs?|sets?){_LATIN_RIGHT}))"
 )
 _ASCII_LETTERS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
 
