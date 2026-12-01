@@ -1,8 +1,6 @@
 # 履约罗盘 · 一键起服务
-# 用法: docker compose up -d
-# 看板: http://<域名>/stats
-version: "3.8"
-
+# 用法: cp .env.example .env（填好账号哈希、密钥）; docker compose up -d
+# 看板: http://<域名>/stats（内部账号）
 services:
   app:
     build: .
@@ -14,10 +12,12 @@ services:
     env_file:
       - .env
     volumes:
-      # 决策库持久化, 容器重建不丢历史
-      - ./data/decisions.db:/app/data/decisions.db
+      # 运行时数据（决策库、会话库、审计日志、情报快照）持久化, 容器重建不丢
+      - ./var:/app/var
+      # 私有知识库只挂载、只读, 不打进镜像
+      - ./data/private:/app/private:ro
 
-  # 可选: 需要 HTTPS + 域名时打开这段, 把 .env 里的 DOMAIN 填好
+  # 可选: 需要 HTTPS + 域名时打开这段, 把 nginx.conf.example 复制成 nginx.conf
   # nginx:
   #   image: nginx:alpine
   #   container_name: fc-nginx

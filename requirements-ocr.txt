@@ -1,0 +1,3 @@
+# 可选: 图片报关资料在本地 OCR（原图不出站）。约 200MB, 含 onnxruntime 和 opencv。
+# 不装也能用, 只是图片导入会提示改传 PDF / Excel。
+rapidocr_onnxruntime==1.2.3

@@ -12,6 +12,8 @@ SDK 版本地狱。报错一律返回 None, 让上层自己决定怎么降级。
 import hashlib
 import json
 import os
+import socket
+import urllib.error
 import urllib.request
 
 from src import guard
@@ -76,6 +78,58 @@ def chat_json(messages: list, temperature: float = 0.2):
         return None
     guard.cache_set(ck, result)
     return result
+
+
+class LLMError(Exception):
+    """一次模型调用失败。kind: disabled / budget / timeout / http / bad_response / tools_unsupported。"""
+
+    def __init__(self, kind: str, detail: str = ""):
+        super().__init__(f"{kind}: {detail}" if detail else kind)
+        self.kind = kind
+        self.detail = detail
+
+
+def model_name() -> str:
+    return os.environ.get("LLM_MODEL", DEFAULT_MODEL)
+
+
+def chat_raw(payload: dict, timeout: float = TIMEOUT) -> dict:
+    """发一个已经过出站口检查的完整请求体, 返回 choices[0].message（dict）。失败抛 LLMError。
+    调用方负责先把 payload 交给 EgressGate.check —— 这里不再做任何拼接。"""
+    key = os.environ.get("LLM_API_KEY")
+    if not key:
+        raise LLMError("disabled")
+    if not guard.take_llm_slot():
+        raise LLMError("budget", "今日模型额度已用完")
+    base = os.environ.get("LLM_BASE_URL", DEFAULT_BASE).rstrip("/")
+    body = dict(payload)
+    body.setdefault("model", model_name())
+    req = urllib.request.Request(
+        base + "/chat/completions",
+        data=json.dumps(body, ensure_ascii=False).encode("utf-8"),
+        headers={"Authorization": "Bearer " + key, "Content-Type": "application/json",
+                 "User-Agent": "fulfillment-compass"},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            data = json.loads(r.read().decode("utf-8"))
+    except urllib.error.HTTPError as e:
+        try:
+            msg = e.read().decode("utf-8", "replace")[:300]
+        except Exception:  # noqa: BLE001
+            msg = ""
+        if e.code in (400, 422) and "tool" in msg.lower():
+            raise LLMError("tools_unsupported", msg)
+        raise LLMError("http", f"{e.code} {msg}")
+    except (TimeoutError, socket.timeout):
+        raise LLMError("timeout")
+    except Exception as e:  # noqa: BLE001
+        raise LLMError("http", type(e).__name__)
+    try:
+        return data["choices"][0]["message"]
+    except (KeyError, IndexError, TypeError):
+        raise LLMError("bad_response", str(data)[:200])
 
 
 def vision_json(image_bytes: bytes, mime: str, prompt: str, temperature: float = 0.1):

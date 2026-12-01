@@ -106,7 +106,10 @@ def login(username: str, password: str, voucher: str = None,
     if locked:
         return None, f"试错了太多次, {left} 秒后再来"
 
-    if username != CFG.admin_user or not password_ok(password):
+    account = CFG.users.get(username)
+    # 账号不存在也照样算一次哈希, 不让响应时间泄露"这个账号存在"
+    ok = config.verify_password(password, account["hash"] if account else CFG.password_hash)
+    if not account or not ok:
         _fail(ip, username, "bad_credentials")
         return None, "账号或密码不对"
 
@@ -116,8 +119,9 @@ def login(username: str, password: str, voucher: str = None,
             return None, "先拖开拼图"
 
     _reset_fails(ip, username)
-    token = session.issue(CFG.admin_user, ip, CFG)
-    audit.log("login", result="ok", ip=ip, user=username, token=token)
+    token = session.issue(username, ip, CFG, role=account["role"], tier=account["tier"],
+                          max_sessions=account["max_sessions"])
+    audit.log("login", result="ok", ip=ip, user=username, role=account["role"], token=token)
     return token, ""
 
 
@@ -129,6 +133,30 @@ def logout(token: str, ip: str = "") -> bool:
 
 def session_ok(token: str) -> bool:
     return session.resolve(token, CFG) is not None
+
+
+def session_info(token: str):
+    """有效会话返回 {"user", "role", "tier", ...}, 否则 None。"""
+    return session.resolve(token, CFG)
+
+
+_runs_day = defaultdict(int)
+_runs_date = {"d": time.strftime("%Y-%m-%d")}
+
+
+def allow_run(ip: str) -> tuple:
+    """每个 IP 每天能跑几次 agent（防止额度被刷穿）。"""
+    with _lock:
+        today = time.strftime("%Y-%m-%d")
+        if _runs_date["d"] != today:
+            _runs_date["d"] = today
+            _runs_day.clear()
+        k = ip or "unknown"
+        if _runs_day[k] >= CFG.agent_runs_per_ip:
+            audit.log("agent_quota", result="denied", ip=ip)
+            return False, "今天这个网络的试用次数用完了, 明天再来"
+        _runs_day[k] += 1
+        return True, ""
 
 
 def _png(img):

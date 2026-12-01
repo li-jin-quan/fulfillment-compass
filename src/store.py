@@ -49,6 +49,44 @@ def init_db():
             c.execute("CREATE INDEX IF NOT EXISTS idx_decisions_ts ON decisions(ts)")
 
 
+def summarize_input(payload: dict) -> str:
+    """落库的输入摘要: 文本先脱敏、数字换标记, 只留前 120 字; 文件只记扩展名（文件名常带客户名）。"""
+    if payload.get("summary"):
+        return str(payload["summary"])[:120]
+    if payload.get("file"):
+        ext = os.path.splitext(str(payload["file"]))[1].lower()[:8]
+        return f"文件导入（{ext or '未知格式'}）"
+    try:
+        from src.privacy import safe_fields
+        return safe_fields.safe_text(str(payload.get("text") or ""), max_len=120).text
+    except Exception:  # noqa: BLE001  脱敏失败宁可不存
+        return "（输入未保存）"
+
+
+def record_agent(card: dict, summary: str, elapsed_ms: int, source: str = "text") -> int | None:
+    """agent 运行落库: 只存脱敏摘要和结构化结果。"""
+    try:
+        d = card.get("decision") or {}
+        sh = card.get("shipment") or {}
+        with _lock:
+            with _conn() as c:
+                cur = c.execute(
+                    """INSERT INTO decisions
+                       (ts, source, input, category, destination, hs_code, engine,
+                        channels, total_usd, elapsed_ms, ok)
+                       VALUES (?,?,?,?,?,?,?,?,?,?,?)""",
+                    (time.time(), source, str(summary or "")[:120], str(sh.get("category") or ""),
+                     str(sh.get("destination") or ""), str((card.get("customs") or {}).get("hs_code") or ""),
+                     "ai" if card.get("engine") == "llm" else "rule",
+                     json.dumps([(d.get("channel") or {}).get("name", "")], ensure_ascii=False),
+                     float((card.get("cost") or {}).get("total_usd") or 0), int(elapsed_ms),
+                     0 if card.get("failed") else 1),
+                )
+                return cur.lastrowid
+    except Exception:
+        return None
+
+
 def record(payload: dict, card: dict | None, elapsed_ms: int,
            source: str = "text", ok: bool = True) -> int | None:
     """落一条决策。card 为 None 时只记失败。任何异常都吞掉——落库不能拖垮主流程。"""
@@ -58,7 +96,7 @@ def record(payload: dict, card: dict | None, elapsed_ms: int,
         cost = d.get("③到岸成本穿透", {}) or {}
         customs = d.get("②报关预检", {}) or {}
         chans = d.get("①渠道选型", []) or []
-        inp = str(payload.get("text") or payload.get("file") or "")[:500]
+        inp = summarize_input(payload)
 
         # engine 从报关归类方式推断: LLM 参与的会标注来源
         classify_by = str(customs.get("classify_by") or "")

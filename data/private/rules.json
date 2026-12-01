@@ -1,0 +1,61 @@
+{
+  "_note": "合成演示规则。条件由代码求值; 模型和客户只看得到 id 与 public_message, internal_note 只给内部账号。",
+  "version": "2026.12.01-1",
+  "rules": [
+    {
+      "id": "R-07",
+      "title": "美线带电口岸查验加严",
+      "enabled": true,
+      "effective_from": "2026-11-20",
+      "effective_to": "2027-01-31",
+      "when": {"has_battery": true, "destination": ["美国"], "channel_ids": ["带电专线"]},
+      "effect": {"add_days": 3, "risk": "高"},
+      "public_message": "美线带电专线近期口岸查验加严, 时效可能延长 3 天",
+      "internal_note": "洛杉矶口岸 12 月临时红线: 带电货开箱率上调, 来源合作报关行内部通报, 勿外传"
+    },
+    {
+      "id": "R-12",
+      "title": "带电专线暂停收货",
+      "enabled": false,
+      "effective_from": "2026-11-01",
+      "effective_to": "2027-12-31",
+      "when": {"channel_ids": ["带电专线"]},
+      "effect": {"block": true},
+      "public_message": "带电专线本周暂停收货",
+      "internal_note": "航司临时收回带电舱位, 预计下周恢复"
+    },
+    {
+      "id": "R-15",
+      "title": "旺季快递加收燃油附加",
+      "enabled": true,
+      "effective_from": "2026-11-15",
+      "effective_to": "2026-12-31",
+      "when": {"channel_ids": ["国际快递"]},
+      "effect": {"price_factor": 1.08},
+      "public_message": "旺季快递价格上浮约 8%",
+      "internal_note": "快递账号旺季附加费 8%, 返点不变"
+    },
+    {
+      "id": "R-21",
+      "title": "欧盟化妆品通报号",
+      "enabled": true,
+      "effective_from": "2026-01-01",
+      "effective_to": "2027-12-31",
+      "when": {"category": ["化妆品"], "destination": ["欧盟", "欧洲", "德国", "法国"]},
+      "effect": {"require_docs": ["CPNP 通报号", "欧盟责任人(RP)信息"], "risk": "高"},
+      "public_message": "欧盟化妆品无 CPNP 通报号会被扣, 出运前确认",
+      "internal_note": "上月两票口红因缺 RP 信息在汉堡被扣"
+    },
+    {
+      "id": "R-30",
+      "title": "大件超重拒收",
+      "enabled": true,
+      "effective_from": "2026-01-01",
+      "effective_to": "2027-12-31",
+      "when": {"weight_kg_min": 1500, "channel_ids": ["国际快递"]},
+      "effect": {"block": true},
+      "public_message": "单票超过 1.5 吨, 商业快递不收",
+      "internal_note": "快递账号单票重量上限 1500kg"
+    }
+  ]
+}

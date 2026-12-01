@@ -129,36 +129,35 @@ check("txt 服装品类命中", card["决策卡"]["②报关预检"]["hs_code"].
       card["决策卡"]["②报关预检"]["desc"] != "样例库未命中, 需专业报关行确认",
       card["决策卡"]["②报关预检"]["hs_code"])
 
-print("[8] 文件导入 · 图片(多模态 LLM, mock 验证调用链)")
+print("[8] 文件导入 · 图片（本地 OCR, 原图绝不出站）")
 from src import llm_client  # noqa: E402
 _real_vision = llm_client.vision_json
-_real_enabled = llm_client.enabled
+_real_raw = llm_client.chat_raw
+_calls = []
 try:
-    # 没配 key 时明确报错, 不能瞎猜
-    llm_client.enabled = lambda: False
-    try:
-        doc_agent.import_file(os.path.join(ROOT, "data", "test_invoice.png"))
-        check("图片无key时明确报错", False, "竟然没报错")
-    except SystemExit as e:
-        check("图片无key时明确报错", "多模态" in str(e), str(e))
-
-    # mock 视觉模型返回, 验证图片 -> 订单 -> 决策卡全链
-    llm_client.enabled = lambda: True
-    llm_client.vision_json = lambda img, mime, prompt, **kw: {
-        "product_name": "无线蓝牙耳机 TWS-88", "category": "耳机",
-        "quantity": 2000, "value_usd": 19000, "weight_kg": 260,
-        "destination": "美国", "currency": "USD", "unfound": [],
-    }
-    prof = doc_agent.import_file(os.path.join(ROOT, "data", "test_invoice.png"))
-    check("图片经视觉模型出订单", prof.get("quantity") == 2000 and prof.get("destination") == "美国",
-          str([prof.get(k) for k in ("quantity", "destination")]))
-    check("图片标记 extract_by=llm", prof.get("extract_by") == "llm", str(prof.get("extract_by")))
-    card = decide("", profile=prof)
-    check("图片走完整链路出卡", card["决策卡"]["②报关预检"]["hs_code"].startswith("8518"),
-          card["决策卡"]["②报关预检"]["hs_code"])
+    # 任何把图片发给外部模型的调用都算失败
+    llm_client.vision_json = lambda *a, **k: _calls.append("vision") or {}
+    llm_client.chat_raw = lambda *a, **k: _calls.append("chat") or {}
+    if doc_agent.ocr_available():
+        prof = doc_agent.import_file(os.path.join(ROOT, "data", "test_invoice.png"))
+        check("图片本地 OCR 出数量", prof.get("quantity") == 2000, str(prof.get("quantity")))
+        check("图片本地 OCR 出货值", prof.get("value_usd") == 19000, str(prof.get("value_usd")))
+        check("图片本地 OCR 出重量", prof.get("weight_kg") == 260, str(prof.get("weight_kg")))
+        check("图片本地 OCR 出目的国", prof.get("destination") == "美国", str(prof.get("destination")))
+        check("图片标记本地OCR", "本地OCR" in prof.get("extract_by", ""), str(prof.get("extract_by")))
+        card = decide("", profile=prof)
+        check("图片走完整链路出卡", card["决策卡"]["②报关预检"]["hs_code"].startswith("8518"),
+              card["决策卡"]["②报关预检"]["hs_code"])
+    else:
+        try:
+            doc_agent.import_file(os.path.join(ROOT, "data", "test_invoice.png"))
+            check("没装 OCR 时明确报错", False, "竟然没报错")
+        except SystemExit as e:
+            check("没装 OCR 时明确报错", "OCR" in str(e) and "不会发给外部模型" in str(e), str(e))
+    check("图片导入没有调用任何外部模型", _calls == [], str(_calls))
 finally:
     llm_client.vision_json = _real_vision
-    llm_client.enabled = _real_enabled
+    llm_client.chat_raw = _real_raw
 
 print("[9] 单证齐套 · 失败识别与业务后果")
 c2 = decide("1000件蓝牙耳机 货值5万美元 200kg 发美国 核注清单拉取失败 核放单缺失")["决策卡"]["②报关预检"]

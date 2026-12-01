@@ -61,6 +61,12 @@ def eligible(profile: dict, exclude_modes=None, max_days=None, channels=None) ->
     excl = set(exclude_modes if exclude_modes is not None else profile.get("exclude_modes") or [])
     notes = []
     pool = list(all_channels)
+    dest = profile.get("destination")
+    if dest:
+        before = len(pool)
+        pool = [c for c in pool if not c.get("lanes") or dest in c["lanes"]]
+        if len(pool) < before:
+            notes.append(f"线路不覆盖{dest}: 去掉 {before - len(pool)} 条")
     if profile.get("has_battery"):
         before = len(pool)
         pool = [c for c in pool if "带电" in c["supports"]]

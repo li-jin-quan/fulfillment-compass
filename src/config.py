@@ -18,10 +18,18 @@
   SESSION_IDLE_MIN          闲置多少分钟失效, 默认 30
   SESSION_MAX_HOURS         绝对有效期小时, 默认 8
   DEMO_IP_LIMIT             每分钟请求上限, 默认 8
-  LLM_DAILY_LIMIT           每日 LLM 调用上限, 默认 60
+  LLM_DAILY_LIMIT           每日 LLM 调用上限, 默认 400（一次 agent 运行最多 8 次）
+  AGENT_DAILY_RUNS_PER_IP   每个 IP 每天最多跑几次 agent, 默认 60
   LOGIN_MAX_FAIL            连续失败几次锁定, 默认 5
   LOGIN_LOCK_MIN            锁定时长分钟, 默认 15
+  ADMIN_MAX_SESSIONS        admin 同时在线的会话数, 默认 3
+  USERS_JSON                其他账号, JSON 数组, 每项:
+                            {"user": "judge", "role": "internal|customer", "tier": "standard|vip",
+                             "hash": "pbkdf2_sha256$...", "max_sessions": 30}
+                            role=internal 能看底价、返点、毛利和规则内部备注; customer 只看报价与公开说明。
+                            max_sessions 是同一账号允许同时在线的会话数（多位评委共用一个测试账号时调大）。
 """
+import json
 import hashlib
 import hmac
 import os
@@ -103,14 +111,52 @@ class Config:
             )
         self.session_secret = secret or secrets.token_hex(32)
 
+        self.users = self._load_users()
+
         self.session_idle_min = _int("SESSION_IDLE_MIN", 30)
         self.session_max_hours = _int("SESSION_MAX_HOURS", 8)
         self.ip_limit = _int("DEMO_IP_LIMIT", 8)
-        self.llm_limit = _int("LLM_DAILY_LIMIT", 60)
+        self.llm_limit = _int("LLM_DAILY_LIMIT", 400)
+        self.agent_runs_per_ip = _int("AGENT_DAILY_RUNS_PER_IP", 60)
         self.login_max_fail = _int("LOGIN_MAX_FAIL", 5)
         self.login_lock_min = _int("LOGIN_LOCK_MIN", 15)
         self.captcha_ttl = _int("CAPTCHA_TTL", 90)
         self.captcha_ip_limit = _int("CAPTCHA_IP_LIMIT", 20)
+        # 前面有自己配的反向代理（nginx 会覆盖写 X-Real-IP）时才打开; 否则客户端能伪造 IP 绕过限流
+        self.trust_proxy = os.environ.get("TRUST_PROXY", "").strip().lower() in ("1", "true", "yes")
+
+    def _load_users(self) -> dict:
+        users = {self.admin_user: {"role": "internal", "tier": "standard", "hash": self.password_hash,
+                                   "max_sessions": _int("ADMIN_MAX_SESSIONS", 3)}}
+        raw = os.environ.get("USERS_JSON", "").strip()
+        if not raw:
+            return users
+        try:
+            rows = json.loads(raw)
+        except json.JSONDecodeError:
+            raise ConfigError("USERS_JSON 不是合法 JSON")
+        if not isinstance(rows, list):
+            raise ConfigError("USERS_JSON 必须是数组")
+        for row in rows:
+            if not isinstance(row, dict):
+                raise ConfigError("USERS_JSON 每一项必须是对象")
+            name = str(row.get("user", "")).strip()
+            role = row.get("role", "customer")
+            h = str(row.get("hash", ""))
+            if not name or name in users:
+                raise ConfigError(f"USERS_JSON 账号名为空或重复: {name!r}")
+            if role not in ("internal", "customer"):
+                raise ConfigError(f"USERS_JSON 账号 {name} 的 role 只能是 internal 或 customer")
+            if not h.startswith("pbkdf2_sha256$") or h.count("$") != 3:
+                raise ConfigError(f"USERS_JSON 账号 {name} 的 hash 格式不对, 用 python -m src.config --hash 生成")
+            try:
+                ms = int(row.get("max_sessions", 1))
+            except (TypeError, ValueError):
+                raise ConfigError(f"USERS_JSON 账号 {name} 的 max_sessions 必须是整数")
+            if not 1 <= ms <= 200:
+                raise ConfigError(f"USERS_JSON 账号 {name} 的 max_sessions 要在 1 到 200 之间")
+            users[name] = {"role": role, "tier": str(row.get("tier", "standard")), "hash": h, "max_sessions": ms}
+        return users
 
     def public(self) -> dict:
         """可以写进日志/接口的配置, 不含任何机密。"""
@@ -121,6 +167,8 @@ class Config:
             "session_max_hours": self.session_max_hours,
             "ip_limit": self.ip_limit,
             "llm_limit": self.llm_limit,
+            "users": {u: {"role": v["role"], "tier": v["tier"], "max_sessions": v["max_sessions"]}
+                      for u, v in self.users.items()},
             "login_max_fail": self.login_max_fail,
             "login_lock_min": self.login_lock_min,
             "captcha_ttl": self.captcha_ttl,

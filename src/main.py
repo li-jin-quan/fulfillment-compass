@@ -1,23 +1,23 @@
 """
-主入口：一句话进来, 一张决策卡出去。也支持直接导报关文件。
+主入口：一句话或一份报关资料进来, 一张决策卡出去。
 
 怎么跑：
-  一句话:      python src/main.py "1000件蓝牙耳机 货值5万美元 200kg 发美国"
-  导入文件:    python src/main.py --file 报关资料.xlsx   (也认 pdf / csv)
-  开网页版:    pip install -r requirements.txt && uvicorn src.main:app --reload
+  网页版:      pip install -r requirements.txt && uvicorn src.main:app
+  agent 命令行: python src/main.py --agent "1000件蓝牙耳机 货值5万美元 加急 发美国"   （会追问, 会重规划）
+  本地流水线:  python src/main.py "1000件蓝牙耳机 货值5万美元 200kg 发美国"          （零依赖, 断网可跑）
+  导入文件:    python src/main.py --file 报关资料.xlsx [--agent]
 
-  想用 LLM(归类更准、文件识别更全)就配三个环境变量:
-    LLM_API_KEY / LLM_BASE_URL(默认 deepseek) / LLM_MODEL
-  不配也能跑, 自动走规则兜底。
+  想让模型来规划就配 LLM_API_KEY / LLM_BASE_URL / LLM_MODEL（OpenAI 兼容、支持函数调用）;
+  想要知乎社区情报就配 ZHIHU_ACCESS_SECRET。都不配也能跑, 自动走本地规划。
 
-  网页版要先登录: admin / 现场演示密码。登录换服务端会话 token。
+  网页版要先登录。账号与角色见 src/config.py 的 USERS_JSON 说明。
   生产环境启动前必须配 ADMIN_PASSWORD_HASH 和 SESSION_SECRET, 否则拒绝启动。
-  生成密码哈希: python -m src.config --hash "你的密码"
 """
-import sys
-import os
-import time
 import argparse
+import json
+import os
+import sys
+import time
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -55,7 +55,7 @@ def _fmt(card: dict) -> str:
     p = card["货物画像"]
     d = card["决策卡"]
     lines.append("=" * 60)
-    lines.append("跨境履约参谋 · 一页决策卡")
+    lines.append("跨境履约参谋 · 一页决策卡（本地流水线）")
     lines.append("=" * 60)
     lines.append(f"货物: {p['quantity']}件 {p['category']} | 货值 ${p['value_usd']:,.0f} | {p['weight_kg']}kg | 发{p['destination']}")
     tags = []
@@ -94,6 +94,8 @@ def _fmt(card: dict) -> str:
     lines.append(f"   ★ {c3['insight']}")
     for w in c3.get("warnings", []):
         lines.append(f"  ⚠ {w}")
+    for n in c3.get("notes", []):
+        lines.append(f"  · {n}")
     lines.append("")
     lines.append("④ 海外仓补货")
     rs = d["④海外仓补货"]
@@ -108,32 +110,104 @@ def _fmt(card: dict) -> str:
     return "\n".join(lines)
 
 
+def _cli_agent(text: str = "", file_path: str = "", role: str = "internal"):
+    """命令行里跑 agent: 追问时在终端里回答。"""
+    from src.agent import runner
+    from src.knowledge import private_store
+    from src.privacy import egress
+    kb = private_store.snapshot()
+    gate = egress.EgressGate(secrets=kb.secret_strings(), numeric_secrets=kb.secret_numbers())
+    if file_path:
+        profile = doc_agent.import_file(file_path, gate=gate)
+        ctx = runner.new_context(profile, "cli", role, source="file", file_text=profile.get("raw", ""),
+                                 file_name=os.path.basename(file_path), kb=kb, gate=gate)
+    else:
+        ctx = runner.new_context(parser_agent.parse(text), "cli", role, original_text=text, kb=kb, gate=gate)
+    events = runner.drive(ctx)
+    while True:
+        for ev in events:
+            _print_event(ev)
+        if not ctx.pending:
+            break
+        ans = input(f"  ? {ctx.pending['question']} {ctx.pending['options']} > ").strip()
+        events = runner.resume(ctx, ans)
+
+
+def _print_event(ev: dict):
+    t = ev["type"]
+    if t == "start":
+        print(f"[开始] 引擎={'模型规划 ' + ev['model'] if ev['engine'] == 'llm' else '本地规划'}  知识库 {ev['kb_version']}")
+        if ev.get("redactions"):
+            print(f"  出站前脱敏: {ev['redactions']}")
+        if ev.get("injection"):
+            print(f"  ⚠ 疑似注入, 已按数据处理: {ev['injection']}")
+    elif t == "thought":
+        print(f"  💭 {ev['text']}")
+    elif t == "tool_result":
+        print(f"  [{ev['step']}] {ev['tool']}: {ev['label']}")
+    elif t == "replan":
+        print(f"  ↻ {ev['reason']}")
+    elif t == "fallback":
+        print(f"  ⇢ 切到本地规划: {ev['reason']}")
+    elif t == "egress":
+        print(f"  ⇡ 出站 {ev['dest']} {ev['bytes']}B 脱敏{ev['findings']}{' 已拦截' if ev['blocked'] else ''}")
+    elif t == "final":
+        c = ev["card"]
+        d = c.get("decision") or {}
+        print("=" * 60)
+        if c.get("failed"):
+            print("没有形成方案:", c["failed"])
+            return
+        ch = d["channel"]
+        print(f"方案: {ch['name']} ｜ {ch['days']} 天 ｜ 运费 ${ch['price_usd']:,.0f}")
+        if d.get("split"):
+            sp = d["split"]
+            print(f"  分批: {int(sp['fast_share'] * 100)}% 走 {sp['fast']} + 其余走 {sp['slow']}")
+        print(f"HS: {c['customs']['hs_code']} ｜ 资质: {'、'.join(c['customs']['certs'])}")
+        print(f"到岸成本: ${c['cost']['total_usd']:,.0f}（货值的 {c['cost']['total_pct_of_value']}%）")
+        for r in d.get("reasons", []):
+            print("  理由:", r)
+        for r in d.get("risks", []):
+            print("  风险:", r)
+        if c.get("internal", {}).get("plan"):
+            pl = c["internal"]["plan"]
+            print(f"  [内部] 毛利 ${pl['gross_margin_usd']:,.0f}（{pl['margin_pct']}%）")
+        s = c["privacy"]["summary"]
+        print(f"隐私: 出站 {s['calls']} 次 / {s['bytes']} 字节, 拦截 {s['blocked']} 次")
+
+
 if __name__ == "__main__":
     ap = argparse.ArgumentParser(description="跨境履约参谋")
     ap.add_argument("text", nargs="*", help="一句话描述货物")
-    ap.add_argument("--file", help="导入报关文件 (xlsx / pdf / csv)")
+    ap.add_argument("--file", help="导入报关文件 (xlsx / pdf / csv / txt / 图片)")
+    ap.add_argument("--agent", action="store_true", help="用 agent 模式（会追问、会重规划、带出站审计）")
+    ap.add_argument("--role", default="internal", choices=["internal", "customer"], help="agent 模式的视角")
     args = ap.parse_args()
 
-    if args.file:
-        card = decide("", profile=doc_agent.import_file(args.file))
+    text = " ".join(args.text) or ("" if args.file else "1000件蓝牙耳机 货值5万美元 200kg 发美国")
+    if args.agent:
+        _cli_agent(text, args.file or "", args.role)
+    elif args.file:
+        print(_fmt(decide("", profile=doc_agent.import_file(args.file))))
     else:
-        text = " ".join(args.text) or "1000件蓝牙耳机 货值5万美元 200kg 发美国"
-        card = decide(text)
-    print(_fmt(card))
+        print(_fmt(decide(text)))
 else:
     from src import config as _cfgmod  # 配置校验要在 try 外, 否则 except 引用不到
 
     try:
         import uuid
         from fastapi import FastAPI, Request, Header, UploadFile
-        from fastapi.responses import FileResponse, JSONResponse, Response
+        from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
         from src import audit, config, guard, llm_client, session, store
+        from src.agent import render as agent_render
+        from src.agent import runner as agent_runner
+        from src.knowledge import private_store
+        from src.privacy import egress as egress_mod
 
         CFG = config.Config()
 
         app = FastAPI(title="履约罗盘", description="跨境履约参谋")
-        ROOT_WEB = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-                                "web")
+        ROOT_WEB = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "web")
         WEB = os.path.join(ROOT_WEB, "index.html")
         store.init_db()
         session.init_db()
@@ -143,6 +217,7 @@ else:
         async def security_headers(request: Request, call_next):
             """每个响应都带安全头 + 请求 ID, 排查时按 ID 捞审计日志。"""
             rid = request.headers.get("x-request-id") or uuid.uuid4().hex[:16]
+            rid = "".join(ch for ch in rid if ch.isalnum() or ch in "-_")[:40] or uuid.uuid4().hex[:16]
             request.state.request_id = rid
             response = await call_next(request)
             response.headers["X-Request-ID"] = rid
@@ -155,26 +230,35 @@ else:
                    "connect-src 'self'; frame-ancestors 'none'; base-uri 'self'")
             response.headers["Content-Security-Policy"] = csp
             if CFG.production:
-                response.headers["Strict-Transport-Security"] = (
-                    "max-age=31536000; includeSubDomains")
+                response.headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains"
                 response.headers["Cache-Control"] = "no-store"
             return response
 
         def client_ip(request: Request) -> str:
-            # 不信任 X-Forwarded-For, 除非明确知道前面有自己配的反代。
-            # 单机路演和 docker 直连都拿 client.host 就行。
+            # 默认不信任转发头。TRUST_PROXY=1 时（前面是自己配的 nginx, 它会覆盖写 X-Real-IP）
+            # 才用 X-Real-IP, 否则所有人共用反代的 IP, 限流和拼图凭证都会串。
+            if CFG.trust_proxy:
+                real = (request.headers.get("x-real-ip") or "").strip()
+                if real and len(real) <= 45 and all(ch in "0123456789abcdefABCDEF.:" for ch in real):
+                    return real
             return request.client.host if request.client else "unknown"
 
-        def _gate(request, token):
-            """会话 + 限流。过不了挡下来, 过得了返回 None。"""
-            if not guard.session_ok(token):
+        def _gate(request, token, role: str = None, rate: bool = True):
+            """会话 + 角色 + 限流。返回 (挡下的响应或 None, 会话信息)。"""
+            info = guard.session_info(token)
+            if info is None:
                 audit.log("auth_denied", result="denied", ip=client_ip(request),
                           path=request.url.path, request_id=request.state.request_id)
-                return JSONResponse({"detail": "先登录, 账号密码找现场工作人员要"}, status_code=401)
-            ok, msg = guard.allow_request(client_ip(request))
-            if not ok:
-                return JSONResponse({"detail": msg}, status_code=429)
-            return None
+                return JSONResponse({"detail": "先登录, 账号密码找现场工作人员要"}, status_code=401), None
+            if role and info.get("role") != role:
+                audit.log("auth_denied", result="denied", ip=client_ip(request), user=info["user"],
+                          path=request.url.path, reason="role", request_id=request.state.request_id)
+                return JSONResponse({"detail": "这个功能只对内部账号开放"}, status_code=403), None
+            if rate:
+                ok, msg = guard.allow_request(client_ip(request))
+                if not ok:
+                    return JSONResponse({"detail": msg}, status_code=429), None
+            return None, info
 
         @app.get("/")
         def index():
@@ -186,20 +270,24 @@ else:
 
         @app.get("/captcha.js")
         def captcha_js():
-            return FileResponse(os.path.join(ROOT_WEB, "captcha.js"),
-                                media_type="application/javascript")
+            return FileResponse(os.path.join(ROOT_WEB, "captcha.js"), media_type="application/javascript")
 
         @app.get("/api/config")
         def api_config():
             u = guard.usage()
             online = llm_client.enabled()
+            from src.agent import tools as agent_tools
+            from src.agents import doc_agent as _doc
             return {
                 "need_login": guard.need_login(),
                 "need_captcha": guard.need_captcha(),
-                "engine": "AI 在线" if online else "本地规则",
+                "engine": "AI 在线" if online else "本地规划",
                 "llm_online": online,
+                "llm_model": llm_client.model_name() if online else "",
                 "llm_used": u["llm_used"],
                 "llm_limit": u["llm_limit"],
+                "zhihu_online": agent_tools.zhihu_client().enabled(),
+                "ocr": _doc.ocr_available(),
             }
 
         @app.get("/api/captcha")
@@ -212,8 +300,7 @@ else:
 
         @app.post("/api/captcha/verify")
         def api_captcha_verify(payload: dict, request: Request):
-            voucher, err = guard.captcha_verify(
-                payload.get("id"), payload.get("x"), client_ip(request))
+            voucher, err = guard.captcha_verify(payload.get("id"), payload.get("x"), client_ip(request))
             if not voucher:
                 return JSONResponse({"detail": err}, status_code=400)
             return {"voucher": voucher, "expires_in": CFG.captcha_ttl}
@@ -224,24 +311,32 @@ else:
             ok, msg = guard.allow_request(ip)
             if not ok:
                 return JSONResponse({"detail": msg}, status_code=429)
-            token, err = guard.login(
-                payload.get("username"), payload.get("password"),
-                payload.get("captcha_token"), ip)
+            token, err = guard.login(payload.get("username"), payload.get("password"),
+                                     payload.get("captcha_token"), ip)
             if not token:
                 return JSONResponse({"detail": err}, status_code=401)
-            return {"token": token, "expires_in": guard.SESSION_TTL}
+            info = guard.session_info(token) or {}
+            return {"token": token, "expires_in": guard.SESSION_TTL,
+                    "user": info.get("user"), "role": info.get("role"), "tier": info.get("tier")}
+
+        @app.get("/api/me")
+        def api_me(request: Request, x_session: str = Header(default="")):
+            blocked, info = _gate(request, x_session, rate=False)
+            if blocked:
+                return blocked
+            return {"user": info["user"], "role": info["role"], "tier": info["tier"]}
 
         @app.post("/api/logout")
         def api_logout(request: Request, x_session: str = Header(default="")):
-            ip = client_ip(request)
-            ok = guard.logout(x_session, ip)
+            ok = guard.logout(x_session, client_ip(request))
             if not ok:
                 return JSONResponse({"detail": "会话已经失效了"}, status_code=401)
             return {"status": "ok"}
 
+        # ------------------------------------------------------------ 本地流水线（兼容旧接口）
         @app.post("/api/decide")
         def api_decide(payload: dict, request: Request, x_session: str = Header(default="")):
-            blocked = _gate(request, x_session)
+            blocked, _ = _gate(request, x_session)
             if blocked:
                 return blocked
             text = (payload.get("text") or "").strip()
@@ -256,36 +351,166 @@ else:
                       request_id=request.state.request_id)
             return card
 
-        @app.post("/api/decide-file")
-        async def api_decide_file(f: UploadFile, request: Request, x_session: str = Header(default="")):
-            blocked = _gate(request, x_session)
-            if blocked:
-                return blocked
+        def _save_upload(f: UploadFile):
             f.file.seek(0, 2)
             size = f.file.tell()
             f.file.seek(0)
             if size > guard.MAX_FILE:
-                return JSONResponse({"detail": "文件太大了, 最多 8MB"}, status_code=400)
-            import tempfile, shutil
-            suffix = os.path.splitext(f.filename or "")[1].lower()
+                return None, JSONResponse({"detail": "文件太大了, 最多 8MB"}, status_code=400)
+            import tempfile
+            import shutil
+            suffix = os.path.splitext(f.filename or "")[1].lower()[:8]
             tmp = tempfile.NamedTemporaryFile(delete=False, suffix=suffix)
             shutil.copyfileobj(f.file, tmp)
             tmp.close()
+            return tmp.name, None
+
+        @app.post("/api/decide-file")
+        async def api_decide_file(f: UploadFile, request: Request, x_session: str = Header(default="")):
+            blocked, _ = _gate(request, x_session)
+            if blocked:
+                return blocked
+            path, err = _save_upload(f)
+            if err:
+                return err
             try:
                 t0 = time.time()
-                profile = doc_agent.import_file(tmp.name)
+                try:
+                    profile = doc_agent.import_file(path)
+                except SystemExit as e:
+                    return JSONResponse({"detail": str(e)}, status_code=400)
+                profile["source_file"] = f.filename or profile.get("source_file", "")
                 card = decide("", profile=profile)
-                store.record({"file": f.filename or "upload"}, card,
-                             int((time.time() - t0) * 1000), source="file")
+                store.record({"file": f.filename or "upload"}, card, int((time.time() - t0) * 1000), source="file")
                 audit.log("decision", result="ok", ip=client_ip(request), source="file",
                           request_id=request.state.request_id)
                 return card
             finally:
-                os.unlink(tmp.name)
+                os.unlink(path)
+
+        # ------------------------------------------------------------ agent
+        def _sse(events, ctx, t0):
+            """把事件流包成 text/event-stream。运行结束时落库 + 审计。"""
+            def gen():
+                try:
+                    for ev in events:
+                        yield "data: " + json.dumps(ev, ensure_ascii=False, default=str) + "\n\n"
+                except Exception as e:  # noqa: BLE001
+                    yield "data: " + json.dumps({"type": "error", "message": f"运行出错: {type(e).__name__}"},
+                                                ensure_ascii=False) + "\n\n"
+                if ctx.final is not None and not getattr(ctx, "_recorded", False):
+                    ctx._recorded = True
+                    summary = (ctx.safe.text[:120] if (ctx.safe and ctx.source == "text")
+                               else f"文件导入（{os.path.splitext(ctx.file_name)[1].lower() or '未知格式'}）")
+                    store.record_agent(ctx.final, summary, int((time.time() - t0) * 1000), source=ctx.source)
+                    audit.log("agent_run", result="ok" if not ctx.final.get("failed") else "fail",
+                              user=ctx.user, run_id=ctx.run_id, engine=ctx.engine,
+                              egress=ctx.gate.summary(), steps=ctx.tool_calls)
+            return StreamingResponse(gen(), media_type="text/event-stream",
+                                     headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+
+        def _new_gate():
+            kb = private_store.snapshot()
+            return kb, egress_mod.EgressGate(secrets=kb.secret_strings(), numeric_secrets=kb.secret_numbers())
+
+        @app.post("/api/agent/run")
+        def api_agent_run(payload: dict, request: Request, x_session: str = Header(default="")):
+            blocked, info = _gate(request, x_session)
+            if blocked:
+                return blocked
+            text = (payload.get("text") or "").strip()
+            if not text:
+                return JSONResponse({"detail": "先把货描述一下"}, status_code=400)
+            if len(text) > guard.MAX_TEXT:
+                return JSONResponse({"detail": "描述太长了, 压到 2000 字以内"}, status_code=400)
+            ok, msg = guard.allow_run(client_ip(request))
+            if not ok:
+                return JSONResponse({"detail": msg}, status_code=429)
+            kb, gate = _new_gate()
+            ctx = agent_runner.new_context(parser_agent.parse(text), info["user"], info["role"], info["tier"],
+                                           original_text=text, kb=kb, gate=gate)
+            return _sse(agent_runner.drive(ctx), ctx, time.time())
+
+        @app.post("/api/agent/run-file")
+        async def api_agent_run_file(f: UploadFile, request: Request, x_session: str = Header(default="")):
+            blocked, info = _gate(request, x_session)
+            if blocked:
+                return blocked
+            ok, msg = guard.allow_run(client_ip(request))
+            if not ok:
+                return JSONResponse({"detail": msg}, status_code=429)
+            path, err = _save_upload(f)
+            if err:
+                return err
+            kb, gate = _new_gate()
+            try:
+                try:
+                    profile = doc_agent.import_file(path, gate=gate)
+                except SystemExit as e:
+                    return JSONResponse({"detail": str(e)}, status_code=400)
+            finally:
+                os.unlink(path)
+            name = os.path.basename(f.filename or "upload")[:80]
+            profile["source_file"] = name
+            ctx = agent_runner.new_context(profile, info["user"], info["role"], info["tier"], source="file",
+                                           file_text=profile.get("raw", ""), file_name=name, kb=kb, gate=gate)
+            return _sse(agent_runner.drive(ctx), ctx, time.time())
+
+        @app.post("/api/agent/answer")
+        def api_agent_answer(payload: dict, request: Request, x_session: str = Header(default="")):
+            blocked, info = _gate(request, x_session)
+            if blocked:
+                return blocked
+            ctx = agent_runner.get_run(str(payload.get("run_id") or ""), info["user"])
+            if ctx is None:
+                return JSONResponse({"detail": "这次运行已经过期, 重新提交一次"}, status_code=404)
+            if not ctx.pending:
+                return JSONResponse({"detail": "这次运行没有在等回答"}, status_code=409)
+            value = str(payload.get("value") or "").strip()[:100]
+            if not value:
+                return JSONResponse({"detail": "回答不能为空"}, status_code=400)
+            return _sse(agent_runner.resume(ctx, value), ctx, ctx.created)
+
+        @app.get("/api/agent/run/{run_id}")
+        def api_agent_get(run_id: str, request: Request, x_session: str = Header(default=""), view: str = ""):
+            blocked, info = _gate(request, x_session, rate=False)
+            if blocked:
+                return blocked
+            ctx = agent_runner.get_run(run_id, info["user"])
+            if ctx is None:
+                return JSONResponse({"detail": "没有这次运行, 或者已经过期"}, status_code=404)
+            role = info["role"]
+            if view == "customer":
+                role = "customer"  # 内部账号可以预览客户视角; 客户账号本来就是客户视角
+            events = [agent_runner.for_role(e, role) for e in ctx.events if e["type"] != "final"]
+            card = agent_render.for_role(ctx.final, role) if ctx.final else None
+            return {"run_id": ctx.run_id, "done": ctx.done, "pending": ctx.pending, "events": events,
+                    "card": card, "view_role": role}
+
+        @app.get("/api/rules")
+        def api_rules(request: Request, x_session: str = Header(default="")):
+            blocked, _ = _gate(request, x_session, role="internal", rate=False)
+            if blocked:
+                return blocked
+            return {"rules": private_store.rules_view(internal=True), "kb_version": private_store.snapshot().version}
+
+        @app.post("/api/rules/{rule_id}")
+        def api_rule_toggle(rule_id: str, payload: dict, request: Request, x_session: str = Header(default="")):
+            blocked, info = _gate(request, x_session, role="internal")
+            if blocked:
+                return blocked
+            enabled = payload.get("enabled")
+            if not isinstance(enabled, bool):
+                return JSONResponse({"detail": "enabled 必须是 true 或 false"}, status_code=400)
+            if not private_store.set_rule_enabled(rule_id, enabled):
+                return JSONResponse({"detail": "没有这条规则"}, status_code=404)
+            audit.log("rule_toggle", result="ok", user=info["user"], rule=rule_id, enabled=enabled,
+                      ip=client_ip(request))
+            return {"rules": private_store.rules_view(internal=True), "kb_version": private_store.snapshot().version}
 
         @app.get("/api/stats")
         def api_stats(request: Request, x_session: str = Header(default="")):
-            blocked = _gate(request, x_session)
+            blocked, _ = _gate(request, x_session, role="internal")
             if blocked:
                 return blocked
             s = store.stats()
@@ -302,14 +527,13 @@ else:
 
         @app.get("/api/health")
         def health():
-            return {"status": "ok", "service": "fulfillment-compass",
-                    "env": CFG.env,
+            return {"status": "ok", "service": "fulfillment-compass", "env": CFG.env,
                     "decisions": store.stats()["total"]}
 
         @app.get("/api/audit")
         def api_audit(request: Request, x_session: str = Header(default=""), n: int = 20):
-            """最近 n 条安全审计。只有登录后能看。"""
-            blocked = _gate(request, x_session)
+            """最近 n 条安全审计。只有内部账号能看。"""
+            blocked, _ = _gate(request, x_session, role="internal")
             if blocked:
                 return blocked
             return {"events": audit.tail(min(max(n, 1), 200))}

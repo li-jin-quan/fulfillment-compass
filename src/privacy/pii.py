@@ -162,8 +162,9 @@ _RULES = (
     ("DOCNO", rf"{_CODE_LEFT}[A-Z]{{4}}[0-9]{{7}}{_CODE_RIGHT}", None),
     ("ADDRESS", rf"{_LATIN_LEFT}(?i:收货地址|发货地址|地址|Address|Addr){_COLON}([^{LINE_BREAKS}]{{1,80}})", None),
     ("AMOUNT", rf"(?:{_LATIN_LEFT}(?i:US\$|USD|RMB|CNY|EUR)|[$¥￥€]){SPACE}*{NUMBER}[万kKwW]?", None),
+    # 数字前面紧挨着 "大写字母_"（占位符 [AMOUNT_1] / ［AMOUNT_1］ 里的编号）不算金额
     ("AMOUNT", rf"{_LATIN_LEFT}(?i:{_AMOUNT_LABELS})(?![A-Za-z])[^\d{LINE_BREAKS}]{{0,8}}"
-     rf"({NUMBER}[万wW]?)", None),
+     rf"(?<![A-Z]_)({NUMBER}[万wW]?)", None),
 )
 _RULES = tuple((kind, re.compile(pattern), validate) for kind, pattern, validate in _RULES)
 _AMOUNT_NUMBER = re.compile(rf"(?<![\d.]){NUMBER}[万wW]?")
