@@ -12,8 +12,8 @@ def _env_int(name, default):
         return default
 
 
-MAX_LLM_CALLS = _env_int("AGENT_MAX_LLM_CALLS", 8)
-MAX_TOOL_CALLS = _env_int("AGENT_MAX_TOOL_CALLS", 14)
+MAX_LLM_CALLS = _env_int("AGENT_MAX_LLM_CALLS", 12)
+MAX_TOOL_CALLS = _env_int("AGENT_MAX_TOOL_CALLS", 18)
 MAX_SECONDS = _env_int("AGENT_MAX_SECONDS", 90)
 MAX_ASKS = 2
 MAX_REJECTS = 2

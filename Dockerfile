@@ -15,6 +15,8 @@ COPY src/ ./src/
 COPY web/ ./web/
 # 只打包公开数据; 私有知识库（data/private）和运行时数据库通过挂载提供, 不进镜像
 COPY data/channels.json data/hs_samples.json data/fx_snapshot.json data/customs_docs.json ./data/
+# 示例发票（合成数据）, 页面上可下载试导入
+COPY data/test_invoice.* ./data/
 
 ENV PYTHONUNBUFFERED=1 \
     DECISIONS_DB=/app/var/decisions.db \

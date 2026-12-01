@@ -114,7 +114,12 @@ def decide(ctx) -> dict:
         c = ctx.scored[ref]["cost_usd"]
         return (budget and c > budget) or (value and c > value)
 
-    if top and bad(top):
+    # 不加急时, 第一名只要有告警（含"运费超过货值一半"）且有更便宜的可行渠道, 就换成最便宜的
+    cheap0 = _cheapest_ref(ctx)
+    if top and not p.get("urgent") and _alerts_of(ctx, top) and cheap0 and cheap0 != top and not bad(top):
+        choice = cheap0
+        reasons.append("第一选择运费占货值比例过高, 改用成本最低的可行渠道")
+    elif top and bad(top):
         ok_splits = [s for s in ctx.splits if (not budget or s["cost_usd"] <= budget)
                      and (not value or s["cost_usd"] <= value)]
         cheap = _cheapest_ref(ctx)

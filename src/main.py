@@ -272,6 +272,18 @@ else:
         def captcha_js():
             return FileResponse(os.path.join(ROOT_WEB, "captcha.js"), media_type="application/javascript")
 
+        SAMPLES = {"test_invoice.csv": "text/csv", "test_invoice.pdf": "application/pdf",
+                   "test_invoice.png": "image/png", "test_invoice.txt": "text/plain; charset=utf-8",
+                   "test_invoice.xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"}
+
+        @app.get("/samples/{name}")
+        def sample_file(name: str):
+            """示例发票（合成数据）, 方便评委试导入。只认白名单里的文件名。"""
+            if name not in SAMPLES:
+                return JSONResponse({"detail": "没有这个示例"}, status_code=404)
+            path = os.path.join(os.path.dirname(ROOT_WEB), "data", name)
+            return FileResponse(path, media_type=SAMPLES[name], filename=name)
+
         @app.get("/api/config")
         def api_config():
             u = guard.usage()

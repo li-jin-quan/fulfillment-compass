@@ -86,12 +86,35 @@ def _send(ctx, emit) -> dict:
     return msg
 
 
+def _fmt_delta(delta) -> str:
+    """把本次新增的消息排成人能读的样子（只影响页面显示; 字节数和哈希按实际发出的内容算）。"""
+    lines = []
+    for m in delta:
+        role = m.get("role")
+        if role == "system":
+            lines.append("[系统提示] " + str(m.get("content") or ""))
+            lines.append("[工具定义] %d 个, 固定不变, 不含任何业务数据" % len(tools.SCHEMAS))
+        elif role == "user":
+            lines.append("[发给模型] " + str(m.get("content") or ""))
+        elif role == "assistant":
+            calls = m.get("tool_calls") or []
+            head = "[模型上一轮的回复, 原样回传] " + str(m.get("content") or "")
+            if calls:
+                head += " → 调用 " + "; ".join(f"{c['function']['name']}{c['function'].get('arguments') or ''}"
+                                             for c in calls)
+            lines.append(head)
+        elif role == "tool":
+            try:
+                body = json.dumps(json.loads(m.get("content") or "{}"), ensure_ascii=False)
+            except (json.JSONDecodeError, TypeError):
+                body = str(m.get("content") or "")
+            lines.append("[工具结果] " + body)
+    return "\n".join(lines)[:4000]
+
+
 def _egress_event(rec, delta) -> dict:
-    preview = ""
-    if delta:
-        preview = json.dumps(delta, ensure_ascii=False)[:2000]
     return {"dest": rec.dest, "kind": rec.kind, "bytes": rec.bytes, "findings": dict(rec.findings),
-            "blocked": rec.blocked, "reason": rec.reason, "preview": preview}
+            "blocked": rec.blocked, "reason": rec.reason, "preview": _fmt_delta(delta) if delta else ""}
 
 
 def next_calls(ctx, emit) -> list:

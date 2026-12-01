@@ -98,8 +98,11 @@ def score(profile: dict, pool: list, priority: str = None, notes=None) -> list:
     costs = [c["rate_per_kg"] * weight for c in pool]
     times = [(c["days_min"] + c["days_max"]) / 2 for c in pool]
     rels = [c["reliability"] for c in pool]
-    c_norm, t_norm = _normalize(costs), _normalize(times)
-    r_norm = _normalize([-r for r in rels])  # reliability 越大越好, 取负后越小越好
+    # 按"与最优值的比例"打分（最便宜/最快/最稳 = 1）。旧的最小-最大归一化在只有两三个候选时会把
+    # 差一点放大成 0 分对满分, 比如贵 3 倍、快 15 天的快递和海快被打成 0.55 对 0.45。
+    c_norm = [min(costs) / c if c else 1.0 for c in costs]
+    t_norm = [min(times) / t if t else 1.0 for t in times]
+    r_norm = [r / max(rels) if max(rels) else 1.0 for r in rels]
     tag = {"speed": "(时效优先)", "cost": "(成本优先)", "reliability": "(稳定优先)"}.get(mode, "")
     extra = "; " + "; ".join(notes) if notes else ""
     scored = []

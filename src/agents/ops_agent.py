@@ -51,6 +51,9 @@ def restock(profile: dict, chosen: dict = None, feasible: list = None, month: in
     cat = profile["category"]
     mode = (chosen or {}).get("mode", "空运专线")
     lead = lead_days(mode, month)
+    if (chosen or {}).get("days_max"):
+        # 有具体渠道就按它自己的最长时效算在途（海快 22 天不该按普通海运 35 天算）
+        lead = int(chosen["days_max"]) + (PEAK_EXTRA if (month or datetime.now().month) in PEAK_MONTHS else 0)
 
     daily = qty / CYCLE_DAYS
     safety_weeks = SAFETY_WEEKS.get(cat, SAFETY_WEEKS["普货"])
@@ -81,8 +84,7 @@ def restock(profile: dict, chosen: dict = None, feasible: list = None, month: in
         "split": split,
         "logic": (f"日销约 {daily:.0f} 件 | 在途 {lead} 天消耗 {in_transit} 件 | "
                   f"安全库存 {safety_weeks} 周（{safety} 件）| 库存降到 {reorder_point} 件时下下一批"),
-        "basis": (f"销售周期 {CYCLE_DAYS} 天 + 在途按 {mode} {LEAD_DAYS.get(mode, 20)} 天"
-                  f"{'（旺季 +' + str(PEAK_EXTRA) + ' 天）' if lead > LEAD_DAYS.get(mode, 20) else ''} + 分品类安全库存; "
+        "basis": (f"销售周期 {CYCLE_DAYS} 天 + 在途 {lead} 天（{name}）+ 分品类安全库存; "
                   f"demo 规则, 未接销量预测"),
     }
 

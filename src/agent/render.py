@@ -65,7 +65,8 @@ def build(ctx, failed: str = "") -> dict:
 
     feasible = list(ctx.scored.values())
     cost = cost_engine.build(p, [entry], customs or {"duty_rate": None}, {"fx": fx}, chosen=entry, feasible=feasible)
-    restock = ops_agent.restock(p, {"mode": entry["mode"], "id": entry["id"]}, feasible)
+    restock = ops_agent.restock(p, {"mode": entry["mode"], "id": entry["id"], "days_max": entry.get("days_max")},
+                                feasible)
     if split:
         restock["split"] = (f"首批 {int(split['fast_share'] * 100)}% 走 {split['fast']}（{split['fast_days']} 天, 先上架）, "
                             f"其余走 {split['slow']}（{split['slow_days']} 天, 省运费）")
@@ -139,14 +140,18 @@ _KIND_CN = {"COMPANY": "公司名", "PERSON": "联系人", "PHONE": "电话", "E
 
 def _rule_notes(ctx) -> list:
     notes = []
-    for hs in ctx.hits_by.values():
+    blocked_ids = {ch["id"] for ch, _ in ctx.blocked}
+    for cid, hs in ctx.hits_by.items():
+        if cid in blocked_ids:
+            continue  # 被拦下的渠道只在下面记"谁拦的"
         for h in hs:
             notes.append({"code": h.id, "title": h.title, "note": h.internal_note})
     for h in ctx.shipment_hits:
         notes.append({"code": h.id, "title": h.title, "note": h.internal_note})
     for ch, hs in ctx.blocked:
         for h in hs:
-            notes.append({"code": h.id, "title": h.title, "note": h.internal_note, "blocked": ch["id"]})
+            if h.effect.get("block"):
+                notes.append({"code": h.id, "title": h.title, "note": h.internal_note, "blocked": ch["id"]})
     seen, out = set(), []
     for n in notes:
         k = (n["code"], n.get("blocked"))

@@ -18,7 +18,7 @@
   SESSION_IDLE_MIN          闲置多少分钟失效, 默认 30
   SESSION_MAX_HOURS         绝对有效期小时, 默认 8
   DEMO_IP_LIMIT             每分钟请求上限, 默认 8
-  LLM_DAILY_LIMIT           每日 LLM 调用上限, 默认 400（一次 agent 运行最多 8 次）
+  LLM_DAILY_LIMIT           每日 LLM 调用上限, 默认 400（一次 agent 运行最多 12 次）
   AGENT_DAILY_RUNS_PER_IP   每个 IP 每天最多跑几次 agent, 默认 60
   LOGIN_MAX_FAIL            连续失败几次锁定, 默认 5
   LOGIN_LOCK_MIN            锁定时长分钟, 默认 15

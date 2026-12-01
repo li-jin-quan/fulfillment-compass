@@ -203,17 +203,40 @@ check("内部视角能看到承运商", "四大快递折扣账号C" in full or "
 
 # ================================================================ 模型规划
 print("[6] 模型规划 · 正常流程 + 出站零泄露")
+def ref_of(payload, name_part):
+    """像真模型一样: 从最近一次 shortlist 的结果里按渠道名找代号。"""
+    for m in reversed(payload["messages"]):
+        if m.get("role") == "tool" and "candidates" in (m.get("content") or ""):
+            try:
+                for c in json.loads(m["content"]).get("candidates", []):
+                    if name_part in c.get("name", ""):
+                        return c["ref"]
+            except (json.JSONDecodeError, AttributeError):
+                pass
+    return "C?"
+
+
+def split_step(payload):
+    return ("evaluate_split", {"fast_ref": ref_of(payload, "国际快递"), "slow_ref": ref_of(payload, "海快"),
+                               "fast_share": 0.3})
+
+
+def submit_split(payload):
+    f, s_ = ref_of(payload, "国际快递"), ref_of(payload, "海快")
+    return ("submit_decision", {"channel_ref": f, "hs_code": "8518.30.0000",
+                                "split": {"fast_ref": f, "slow_ref": s_, "fast_share": 0.3},
+                                "reasons": ["整票快线超预算, 分批后满足预算, 运费约 $7,572", "首批快线保证上架"],
+                                "risks": ["R-15 旺季快递涨价"], "next_actions": ["备齐 FCC ID"]})
+
+
 script = [
     ("classify_hs", {"product_name": "蓝牙耳机"}),
     ("check_compliance", {"hs_code": "8518.30.0000"}),
     ("shortlist_channels", {"priority": "speed"}),
     ("estimate_landed_cost", {"ref": "C1"}),
     ("shortlist_channels", {"priority": "cost"}),
-    ("evaluate_split", {"fast_ref": "C1", "slow_ref": "C3", "fast_share": 0.3}),
-    ("submit_decision", {"channel_ref": "C1", "hs_code": "8518.30.0000",
-                         "split": {"fast_ref": "C1", "slow_ref": "C3", "fast_share": 0.3},
-                         "reasons": ["整票快线超预算, 分批后满足预算, 运费约 $7,572", "首批快线保证上架"],
-                         "risks": ["R-15 旺季快递涨价"], "next_actions": ["备齐 FCC ID"]}),
+    split_step,
+    submit_split,
 ]
 with LLMOn(FakeLLM(script)) as fake:
     ctx, evs = run_text(EARBUDS_BUDGET)
@@ -327,11 +350,33 @@ check("回答以档位回给模型", seen.get("last", {}).get("role") == "tool" 
       and "1吨" not in seen["last"]["content"], seen.get("last"))
 check("重量更新为 1000kg", ctx.profile["weight_kg"] == 1000, ctx.profile["weight_kg"])
 
+print("[12b] 等用户回答的时间不算进运行时长")
+import time as _time  # noqa: E402
+ctx, evs = run_text("2000个充电宝 发德国")
+check("暂停中", ctx.pending is not None)
+ctx.created -= 600       # 运行 10 分钟前开始……
+ctx._paused_at -= 599    # ……其中 599 秒都在等用户回答
+evs = list(runner.resume(ctx, "600kg"))
+evs += list(runner.resume(ctx, "3万美元"))
+check("久等后续跑不判超时", final_of(evs) is not None and not final_of(evs).get("failed")
+      and "decision" in final_of(evs) and not any(e["type"] == "fallback" for e in evs)
+      and not any("超过" in str(d) for d in (final_of(evs) or {}).get("decision", {}).get("review_notes", [])),
+      [e for e in evs if e["type"] in ("fallback", "error")])
+
+print("[12c] 本地规划不受时长上限影响")
+ctx = runner.new_context(parser_agent.parse("1000件蓝牙耳机 货值5万美元 200kg 发美国"), "tester", "internal",
+                         original_text="x")
+ctx.created -= 3600
+card = final_of(list(runner.drive(ctx)))
+check("超时的本地规划照样出方案", card is not None and "decision" in card and not card.get("failed"), card and card.get("failed"))
+
 print("[13] 模型规划 · 超预算方案被复核退回后修正")
 script = [("classify_hs", {}), ("check_compliance", {"hs_code": "8518.30.0000"}),
           ("shortlist_channels", {"priority": "speed"}),
-          ("submit_decision", {"channel_ref": "C1", "hs_code": "8518.30.0000", "reasons": ["最快"]}),
-          ("submit_decision", {"channel_ref": "C3", "hs_code": "8518.30.0000", "reasons": ["满足预算"]})]
+          lambda pl: ("submit_decision", {"channel_ref": ref_of(pl, "国际快递"), "hs_code": "8518.30.0000",
+                                          "reasons": ["最快"]}),
+          lambda pl: ("submit_decision", {"channel_ref": ref_of(pl, "海快"), "hs_code": "8518.30.0000",
+                                          "reasons": ["满足预算"]})]
 with LLMOn(FakeLLM(script)):
     ctx, evs = run_text("1000件蓝牙耳机 货值5万美元 200kg 发美国 运费预算不超1万美元")
 rej = [e for e in evs if e["type"] == "tool_result" and e["tool"] == "submit_decision" and not e["view"].get("accepted")]
@@ -344,7 +389,8 @@ script = [("classify_hs", {})] * 3 + [("classify_hs", {"product_name": f"x{i}"})
 with LLMOn(FakeLLM(script)) as fake:
     ctx, evs = run_text("1000件蓝牙耳机 货值5万美元 200kg 发美国")
 check("重复调用被跳过", any("重复调用" in e.get("label", "") for e in evs if e["type"] == "tool_result"))
-check("模型调用不超过上限", len(fake.payloads) <= 8, len(fake.payloads))
+from src.agent.context import MAX_LLM_CALLS  # noqa: E402
+check("模型调用不超过上限", len(fake.payloads) <= MAX_LLM_CALLS, len(fake.payloads))
 check("超限后本地收尾出卡", final_of(evs) is not None and "fallback" in types(evs))
 
 print("[15] 知乎情报 · 查询词只来自枚举和安全字段")

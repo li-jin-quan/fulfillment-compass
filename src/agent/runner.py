@@ -119,13 +119,11 @@ def drive(ctx: RunContext):
             em("error", message="循环次数异常, 已强制收尾")
             _finish_local(ctx, em)
             break
+        # 时长和工具次数上限是给模型规划的; 本地规划每步只要几毫秒, 超了也接着做完（死循环由 guard_steps 兜底）
         reason = ctx.over_budget()
         if reason and ctx.engine == "llm":
             ctx.engine = "local"
             em("fallback", reason=reason + ", 由本地规划收尾")
-        elif reason:
-            _finish_local(ctx, em, note=reason)
-            break
 
         if ctx.engine == "llm":
             try:
@@ -149,6 +147,7 @@ def drive(ctx: RunContext):
                 yield from flush()
                 if out == "pause":
                     ctx._pending_call = (call_id, name)
+                    ctx._paused_at = time.time()
                     return
                 if ctx.done:
                     break
@@ -164,6 +163,7 @@ def drive(ctx: RunContext):
         out = _execute(ctx, em, name, args)
         yield from flush()
         if out == "pause":
+            ctx._paused_at = time.time()
             return
         if name == "submit_decision" and not ctx.done and ctx.rejects >= 1:
             # 本地规划自己的方案被复核退回: 不再循环, 带着复核提示收尾
@@ -270,6 +270,11 @@ def _finish_local(ctx, em, note: str = ""):
 
 def resume(ctx: RunContext, value: str):
     """用户回答了追问: 解析进真值, 把结果交回给规划器, 继续跑。"""
+    # 等用户回答的时间不算进运行时长（运行起点往后挪）
+    paused = getattr(ctx, "_paused_at", None)
+    if paused:
+        ctx.created += max(0.0, time.time() - paused)
+        ctx._paused_at = None
     em = Emitter(ctx)
     view = tools.apply_answer(ctx, value)
     em("tool_result", step=ctx.tool_calls, tool="ask_user", label=f"用户已回答（{view.get('status')}）",
