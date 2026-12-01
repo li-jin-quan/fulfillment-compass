@@ -35,44 +35,94 @@
         还原只应发生在最终响应组装阶段（调用方负责）, 本函数不做任何日志。
 """
 from dataclasses import dataclass, field
+from threading import Lock
 
 from . import pii
+from ._util import PLACEHOLDER
 
 ALL_KINDS = pii.KINDS
 
 
 class Vault:
+    def __init__(self):
+        self._originals = {}
+        self._placeholders = {}
+        self._counts = {}
+        self._lock = Lock()
+
     def put(self, kind: str, original: str) -> str:
-        raise NotImplementedError
+        if kind not in ALL_KINDS:
+            raise ValueError("敏感信息类型无效")
+        if not isinstance(original, str):
+            raise TypeError("原文必须为字符串")
+        entry = (kind, original)
+        with self._lock:
+            placeholder = self._placeholders.get(entry)
+            if placeholder is None:
+                self._counts[kind] = self._counts.get(kind, 0) + 1
+                placeholder = f"[{kind}_{self._counts[kind]}]"
+                self._placeholders[entry] = placeholder
+                self._originals[placeholder] = entry
+            return placeholder
 
-    def original(self, placeholder: str):
-        raise NotImplementedError
+    def original(self, placeholder: str) -> str | None:
+        return self._originals.get(placeholder, (None, None))[1]
 
-    def kind_of(self, placeholder: str):
-        raise NotImplementedError
+    def kind_of(self, placeholder: str) -> str | None:
+        return self._originals.get(placeholder, (None, None))[0]
 
-    def placeholders(self, kind=None) -> list:
-        raise NotImplementedError
+    def placeholders(self, kind: str | None = None) -> list[str]:
+        with self._lock:
+            return [key for key, entry in self._originals.items() if kind is None or entry[0] == kind]
 
     def __len__(self) -> int:
-        raise NotImplementedError
+        return len(self._originals)
 
     def __repr__(self) -> str:
-        raise NotImplementedError
+        with self._lock:
+            counts = ", ".join(f"{kind}={self._counts[kind]}" for kind in ALL_KINDS if kind in self._counts)
+        return f"Vault({counts})"
 
     __str__ = __repr__
 
 
 @dataclass
 class Redacted:
-    text: str
+    text: str = field(repr=False)
     vault: Vault
-    counts: dict = field(default_factory=dict)
+    counts: dict[str, int] = field(default_factory=dict)
 
 
-def redact(text: str, kinds=ALL_KINDS, vault: Vault = None) -> Redacted:
-    raise NotImplementedError
+def redact(text: str, kinds=ALL_KINDS, vault: Vault | None = None) -> Redacted:
+    if not isinstance(text, str):
+        text = ""
+    if vault is None:
+        vault = Vault()
+    kinds = frozenset(kinds)
+    text = PLACEHOLDER.sub(lambda match: f"［{match[0][1:-1]}］", text)
+    parts = []
+    counts = {}
+    start = 0
+    for hit in pii.scan(text):
+        if hit.kind in kinds:
+            parts.extend((text[start:hit.start], vault.put(hit.kind, hit.text)))
+            counts[hit.kind] = counts.get(hit.kind, 0) + 1
+            start = hit.end
+    parts.append(text[start:])
+    return Redacted("".join(parts), vault, counts)
 
 
 def rehydrate(text: str, vault: Vault, allow_kinds) -> str:
-    raise NotImplementedError
+    if not isinstance(text, str):
+        return ""
+    allow_kinds = frozenset(allow_kinds)
+
+    def restore(match):
+        token = match[0]
+        if vault.kind_of(token) in allow_kinds:
+            original = vault.original(token)
+            if original is not None:
+                return original
+        return token
+
+    return PLACEHOLDER.sub(restore, text)

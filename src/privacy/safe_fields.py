@@ -49,32 +49,139 @@
     def safe_text(text: str, max_len: int = 600, vault=None) -> SafeText
         redact(全部类型, 传入的 vault) -> mask_numbers -> 截断到 max_len。
 """
-from dataclasses import dataclass
+import re
+import unicodedata
+from dataclasses import dataclass, field
+from decimal import Decimal
+from numbers import Real
 
 from . import pii, redact
+from ._util import HAN, NUMBER, PLACEHOLDER, SPACE
 
 SAFE_FIELDS = ("product_name", "material", "use", "spec", "category",
                "destination", "has_battery", "urgent")
 
 
-def safe_item(fields: dict):
-    raise NotImplementedError
+_BOOLEAN_FIELDS = ("has_battery", "urgent")
+_DISCARDED_FIELD_NAMES = ("value_usd", "budget_usd", "weight_kg", "quantity", "unit_price", "raw")
+_SAFE_CHAR = re.compile(rf"[{HAN}A-Za-z\d \-_.()/（）%+]")
+
+
+def safe_item(fields: dict) -> tuple[dict, list[str]]:
+    if not isinstance(fields, dict):
+        return {}, ["输入不是字典"]
+
+    result = {}
+    notes = []
+    for key, value in fields.items():
+        if key not in SAFE_FIELDS:
+            notes.append(f"丢弃字段 {key}" if key in _DISCARDED_FIELD_NAMES else "丢弃一个非白名单字段")
+            continue
+        if key in _BOOLEAN_FIELDS:
+            result[key] = (
+                value is True
+                or (type(value) is int and value == 1)
+                or (isinstance(value, str) and value.casefold() in ("true", "yes", "是"))
+            )
+            continue
+        if not isinstance(value, str):
+            notes.append(f"丢弃非字符串字段 {key}")
+            continue
+
+        parts = []
+        start = 0
+        for hit in pii.scan(value):
+            parts.append(value[start:hit.start])
+            start = hit.end
+            notes.append(f"{key} 删除 1 处 {hit.kind}")
+        parts.append(value[start:])
+        cleaned = "".join(
+            " " if char.isspace() else char
+            for char in "".join(parts)
+            if not unicodedata.category(char).startswith("C") and (char.isspace() or _SAFE_CHAR.fullmatch(char))
+        )
+        cleaned = " ".join(cleaned.split())[:40]
+        if cleaned:
+            result[key] = cleaned
+        else:
+            notes.append(f"丢弃清洗后为空的字段 {key}")
+    return result, notes
+
+
+_USD_BUCKETS = ((5000, "<$5k"), (20000, "$5k–20k"), (50000, "$20k–50k"),
+                (100000, "$50k–100k"), (500000, "$100k–500k"))
+_BUCKETS = {
+    "value_usd": (_USD_BUCKETS, "≥$500k"),
+    "budget_usd": (_USD_BUCKETS, "≥$500k"),
+    "weight_kg": (((50, "<50kg"), (200, "50–200kg"), (500, "200–500kg"), (2000, "500kg–2t")), "≥2t"),
+    "quantity": (((100, "<100"), (1000, "100–1k"), (10000, "1k–10k")), "≥10k"),
+}
 
 
 def bucket(kind: str, value) -> str:
-    raise NotImplementedError
+    if not isinstance(kind, str) or kind not in _BUCKETS:
+        return "未知"
+    if not isinstance(value, (Real, Decimal)) or isinstance(value, bool):
+        return "未知"
+    is_nan = value.is_nan() if isinstance(value, Decimal) else value != value
+    if is_nan or value < 0:
+        return "未知"
+    limits, last = _BUCKETS[kind]
+    for limit, name in limits:
+        if value < limit:
+            return name
+    return last
+
+
+_NUMBER_TOKEN = re.compile(
+    rf"{PLACEHOLDER.pattern}|［[A-Z]+_\d+］|(?<![\d.])(?P<number>{NUMBER})"
+)
+_HS_DECIMAL = re.compile(r"\d{4}\.\d{2}")
+_UNIT_RIGHT = rf"(?![A-Za-z{HAN}])"
+_UNITS = re.compile(
+    rf"{SPACE}*(?:(?P<weight>公斤|千克|吨|(?ai:kgs?|t){_UNIT_RIGHT})"
+    rf"|(?:件|个|台|套|支|双|只|箱|托|(?ai:pcs?|sets?){_UNIT_RIGHT}))"
+)
+_ASCII_LETTERS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
 
 
 def mask_numbers(text: str) -> str:
-    raise NotImplementedError
+    if not isinstance(text, str):
+        return ""
+
+    parts = []
+    start = 0
+    for token in _NUMBER_TOKEN.finditer(text):
+        if token.start() < start or token["number"] is None:
+            continue
+        left, right = token.span()
+        unit = _UNITS.match(text, right)
+        if unit:
+            parts.extend((text[start:left], "[WEIGHT]" if unit["weight"] else "[QTY]"))
+            start = unit.end()
+            continue
+        if ((left > 0 and text[left - 1] in _ASCII_LETTERS)
+                or (right < len(text) and text[right] in _ASCII_LETTERS)
+                or (text[right:right + 1] == "." and text[right + 1:right + 2].isdecimal())
+                or _HS_DECIMAL.fullmatch(token[0])):
+            continue
+        integer = token[0].partition(".")[0].replace(",", "")
+        if len(integer) >= 3:
+            parts.extend((text[start:left], "[NUM]"))
+            start = right
+    parts.append(text[start:])
+    return "".join(parts)
 
 
 @dataclass
 class SafeText:
-    text: str
+    text: str = field(repr=False)
     redacted: "redact.Redacted"
     counts: dict
 
 
 def safe_text(text: str, max_len: int = 600, vault=None) -> SafeText:
-    raise NotImplementedError
+    if not isinstance(max_len, int):
+        raise TypeError("文本长度上限必须为整数")
+    result = redact.redact(text, vault=vault)
+    return SafeText(mask_numbers(result.text)[:max(0, max_len)], result, result.counts)

@@ -41,7 +41,15 @@
         def summary(self) -> dict
             {"calls": 次数, "blocked": 拦截次数, "bytes": 总字节, "findings": {类型: 总处数}}
 """
+import hashlib
+import json
+import re
+import time
+from collections import Counter
 from dataclasses import dataclass, field
+from decimal import Decimal, InvalidOperation
+
+from .redact import ALL_KINDS, Vault, redact
 
 
 class EgressBlocked(Exception):
@@ -53,22 +61,99 @@ class EgressBlocked(Exception):
 @dataclass
 class EgressRecord:
     ts: float
-    dest: str
-    kind: str
+    dest: str = field(repr=False)
+    kind: str = field(repr=False)
     bytes: int
     sha256: str
-    preview: str
+    preview: str = field(repr=False)
     findings: dict = field(default_factory=dict)
     blocked: bool = False
     reason: str = ""
 
 
+_NUMBER = re.compile(r"(?<![\d.])[+-]?(?:\d+(?:\.\d+)?|\.\d+)(?:[eE][+-]?\d+)?(?![\d.])")
+
+
+def _serialize(payload):
+    try:
+        text = json.dumps(payload, ensure_ascii=False, sort_keys=True)
+        return text, text.encode("utf-8")
+    except (TypeError, ValueError, RecursionError, OverflowError):
+        raise TypeError("内容无法序列化为 UTF-8 JSON") from None
+
+
+def _decimal(value):
+    try:
+        number = Decimal(str(value) if isinstance(value, float) else value)
+    except InvalidOperation:
+        return None
+    return number if number.is_finite() else None
+
+
 class EgressGate:
     def __init__(self, secrets=(), numeric_secrets=(), allow_kinds=()):
-        raise NotImplementedError
+        self._secrets = set()
+        for secret in secrets:
+            if isinstance(secret, str) and len(secret) >= 4:
+                self._secrets.add(secret.casefold())
+                self._secrets.add(json.dumps(secret, ensure_ascii=False)[1:-1].casefold())
+        self._numeric_secrets = {
+            number for value in numeric_secrets
+            if isinstance(value, (int, float, str, Decimal)) and not isinstance(value, bool)
+            and (number := _decimal(value)) is not None
+        }
+        allowed = frozenset(allow_kinds)
+        self._kinds = tuple(kind for kind in ALL_KINDS if kind not in allowed)
+        self.records: list[EgressRecord] = []
+        self.vault = Vault()
+
+    def _secret_findings(self, text: str) -> dict[str, int]:
+        findings = {}
+        if self._secrets:
+            folded = text.casefold()
+            count = sum(folded.count(secret) for secret in self._secrets)
+            if count:
+                findings["SECRET"] = count
+        if self._numeric_secrets:
+            count = sum(_decimal(match[0]) in self._numeric_secrets for match in _NUMBER.finditer(text))
+            if count:
+                findings["SECRET_NUMBER"] = count
+        return findings
+
+    def _redact_leaves(self, value, findings):
+        if isinstance(value, str):
+            result = redact(value, self._kinds, self.vault)
+            findings.update(result.counts)
+            return result.text
+        if isinstance(value, dict):
+            return {key: self._redact_leaves(item, findings) for key, item in value.items()}
+        if isinstance(value, list):
+            return [self._redact_leaves(item, findings) for item in value]
+        if isinstance(value, tuple):
+            return tuple(self._redact_leaves(item, findings) for item in value)
+        return value
 
     def check(self, payload, dest: str, kind: str):
-        raise NotImplementedError
+        original, _ = _serialize(payload)
+        findings = self._secret_findings(original)
+        if findings:
+            reason = "命中禁止出站的机密"
+            record = EgressRecord(time.time(), dest, kind, 0, "", "", findings, True, reason)
+            self.records.append(record)
+            raise EgressBlocked(reason, record)
+
+        counts = Counter()
+        safe = self._redact_leaves(payload, counts)
+        text, encoded = _serialize(safe)
+        record = EgressRecord(time.time(), dest, kind, len(encoded), hashlib.sha256(encoded).hexdigest(),
+                              text[:2000], dict(counts))
+        self.records.append(record)
+        return safe, record
 
     def summary(self) -> dict:
-        raise NotImplementedError
+        records = self.records.copy()
+        findings = Counter()
+        for record in records:
+            findings.update(record.findings)
+        return {"calls": len(records), "blocked": sum(record.blocked for record in records),
+                "bytes": sum(record.bytes for record in records), "findings": dict(findings)}
