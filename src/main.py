@@ -26,13 +26,16 @@ from src import cost_engine
 
 
 def decide(text: str, profile: dict = None) -> dict:
-    """核心编排: 输入一句话或一份文件画像, 输出一页决策卡。"""
+    """本地规则流水线: 输入一句话或一份文件画像, 输出一页决策卡。不调用任何外部模型。
+    agent 模式（会追问、会重规划、带出站审计）见 src/agent/。"""
     if profile is None:
         profile = parser_agent.parse(text)
-    channels = channel_agent.recommend(profile)
+    feasible = channel_agent.feasible(profile)
+    channels = feasible[:3]
+    chosen = channels[0] if channels else None
     customs = customs_agent.precheck(profile)
-    ops = ops_agent.advise(profile)
-    cost = cost_engine.build(profile, channels, customs, ops)
+    ops = ops_agent.advise(profile, chosen, feasible)
+    cost = cost_engine.build(profile, channels, customs, ops, chosen=chosen, feasible=feasible)
 
     return {
         "货物画像": profile,

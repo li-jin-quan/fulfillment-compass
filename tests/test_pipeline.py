@@ -9,8 +9,16 @@
 import os
 import sys
 
+import tempfile
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
+
+# 导入 src.main 会初始化数据库; 测试一律用临时目录, 不往 data/ 里写库文件
+_tmp = tempfile.mkdtemp(prefix="fc-pipe-")
+os.environ.setdefault("DECISIONS_DB", os.path.join(_tmp, "decisions.db"))
+os.environ.setdefault("SESSIONS_DB", os.path.join(_tmp, "sessions.db"))
+os.environ.setdefault("AUDIT_LOG", os.path.join(_tmp, "audit.log"))
 
 from src.main import decide          # noqa: E402
 from src.agents import doc_agent     # noqa: E402
@@ -163,6 +171,52 @@ check("失败后果写进风险", "滞箱费" in c2["docs_risk"] and "核注清�
 c2b = decide("1000件蓝牙耳机 货值5万美元 200kg 发美国")["决策卡"]["②报关预检"]
 check("正常场景只提示核实", "拉取失败" not in c2b["docs_risk"] and "需从关检系统拉取核实" in c2b["docs_risk"],
       c2b["docs_risk"])
+
+print("[10] 回归 · 第一次检查发现的问题")
+from src.agents import parser_agent, ops_agent  # noqa: E402
+import subprocess  # noqa: E402
+for word in ("移动电源", "充电宝"):
+    c = decide(f"500个{word} 货值2万美元 300kg 发美国")
+    check(f"{word}归锂电池", c["货物画像"]["category"] == "锂电池", c["货物画像"]["category"])
+    check(f"{word} HS 8507", c["决策卡"]["②报关预检"]["hs_code"].startswith("8507"),
+          c["决策卡"]["②报关预检"]["hs_code"])
+    check(f"{word}要 UN38.3", any("UN38.3" in x for x in c["决策卡"]["②报关预检"]["certs"]),
+          str(c["决策卡"]["②报关预检"]["certs"]))
+c = decide("2000支口红 货值$30,000 150kg 发德国")
+check("货值 $30,000", c["货物画像"]["value_usd"] == 30000, str(c["货物画像"]["value_usd"]))
+check("发德国不写美国税率", "美国" not in c["决策卡"]["③到岸成本穿透"]["duty_basis"],
+      c["决策卡"]["③到岸成本穿透"]["duty_basis"])
+check("发德国写明未收录", "未收录" in c["决策卡"]["③到岸成本穿透"]["duty_basis"],
+      c["决策卡"]["③到岸成本穿透"]["duty_basis"])
+p = parser_agent.parse("1000件蓝牙耳机 发美国")
+check("没写货值要标默认", "value_usd" in p["inferred_fields"] and "weight_kg" in p["inferred_fields"],
+      str(p["inferred_fields"]))
+check("没写目的地要标默认", "destination" in parser_agent.parse("1000件耳机 货值1万美元 100kg")["inferred_fields"])
+p = parser_agent.parse("1000件蓝牙耳机 货值$50,000 200kg 加急 发美国，运费预算不超$11,000")
+check("运费预算识别", p["freight_budget_usd"] == 11000 and p["value_usd"] == 50000,
+      str((p["freight_budget_usd"], p["value_usd"])))
+check("人民币货值折美元", abs(parser_agent.parse("货值7.12万元 100件T恤 50kg")["value_usd"] - 10000) < 1)
+c = decide("500套实木家具 货值8万美元 3000kg 发美国")
+rs = c["决策卡"]["④海外仓补货"]
+check("重货选海运, 补货不写空运", "空运" not in rs["split"] and "海运" in rs["split"], rs["split"])
+c = decide("500套实木家具 货值8万美元 3000kg 加急 发美国")
+w = " ".join(c["决策卡"]["③到岸成本穿透"]["warnings"])
+check("加急重货告警指向全量最便宜渠道", "海运" in w, w)
+check("告警不自相矛盾", "空运只在" not in w, w)
+rs = c["决策卡"]["④海外仓补货"]
+check("在途量进了备货量", "在途" in rs["logic"] and rs["suggest_qty"] > rs["reorder_point"] > 0, str(rs))
+check("海运在途 35 天口径", ops_agent.LEAD_DAYS["海运专线"] == 35 and ops_agent.lead_days("海运专线", 6) == 35
+      and ops_agent.lead_days("海运专线", 12) == 40)
+check("美国加征提示进卡", any("加征" in n for n in decide("1000件蓝牙耳机 货值5万美元 200kg 发美国")
+                              ["决策卡"]["③到岸成本穿透"]["notes"]))
+r = subprocess.run([sys.executable, "-c",
+                    "import sys; sys.modules['PIL'] = None; sys.modules['fastapi'] = None; "
+                    f"sys.path.insert(0, {ROOT!r}); import os; os.chdir({ROOT!r}); "
+                    "import runpy; sys.argv = ['main.py', '1000件蓝牙耳机 货值5万美元 200kg 发美国']; "
+                    "runpy.run_path('src/main.py', run_name='__main__')"],
+                   capture_output=True, text=True, timeout=60)
+check("命令行不装 Pillow/FastAPI 也能跑", r.returncode == 0 and "决策卡" in r.stdout, r.stderr[-300:])
+check("测试库在临时目录", not os.environ["DECISIONS_DB"].startswith(os.path.join(ROOT, "data")))
 
 print()
 print(f"通过 {len(PASSED)} / 失败 {len(FAILED)}")

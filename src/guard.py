@@ -19,8 +19,6 @@ import threading
 import time
 from collections import defaultdict, deque
 
-from PIL import Image, ImageDraw
-
 from src import audit, config, session
 
 CFG = config.Config()
@@ -164,7 +162,10 @@ def captcha_allowed(ip: str) -> bool:
 
 
 def captcha_new(ip: str = "") -> dict:
-    """出一道滑块拼图。缺口横坐标只留服务端, 凭证后面绑同一个 IP。"""
+    """出一道滑块拼图。缺口横坐标只留服务端, 凭证后面绑同一个 IP。
+    Pillow 在这里才导入: 命令行和本地流水线不需要装它。"""
+    from PIL import Image, ImageDraw
+
     x = 24 + secrets.randbelow(BG_W - PW - 48)
     y = 14 + secrets.randbelow(BG_H - PH - 28)
 
