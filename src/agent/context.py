@@ -55,8 +55,15 @@ class RunContext:
     shipment_hits: list = field(default_factory=list)
     landed: dict = field(default_factory=dict)      # ref -> {"cost": cost_engine 结果, "alerts": [...]}
     splits: list = field(default_factory=list)
-    intel: list = field(default_factory=list)       # 公开情报结果
+    intel: list = field(default_factory=list)       # 公开情报结果（每次查询一条）
     intel_calls: int = 0
+    community_posts: list = field(default_factory=list)   # 知乎帖子（公开内容, 去重后累积）
+    read_questions: list = field(default_factory=list)    # 已经读过回答的知乎问题
+    community: dict = None                           # signals.analyze 的结果
+    community_effect: dict = None                    # 生效信号合并后的效果（只收紧）
+    community_deltas: list = field(default_factory=list)  # 社区信号实际改了什么 {"what","from","to","by"}
+    community_flags: dict = field(default_factory=dict)   # 渠道 id -> [{"code","message"}]
+    plan_without_community: dict = None              # 不看知乎时的方案（对照）
     asks: list = field(default_factory=list)        # {"field","question","options","answer","parsed"}
     pending: dict = None                            # 待用户回答的追问
     rejects: int = 0

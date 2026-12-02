@@ -411,9 +411,13 @@ try:
 finally:
     tools._ZH["client"] = None
 card = final_of(evs)
-check("调用了知乎", len(sent) == 1, sent)
+check("调用了知乎（两个搜索词）", len(sent) == 2 and all("zhihu_search" in u for u in sent), sent)
+check("搜索只要近 180 天的内容", all("SortBy=EditTime" in u for u in sent), sent)
 check("知乎查询不含隐私", leaks(" ".join(sent), PII + ["2000", "600"]) == [], sent)
-check("情报进卡并带链接", card["intel"]["items"] and card["intel"]["items"][0]["url"].startswith("https://www.zhihu.com"))
+check("带注入的帖子被过滤, 不进卡", card["intel"]["filtered"].get("injection", 0) >= 1 and not card["intel"]["items"],
+      card["intel"])
+check("没有生效的社区共识就不改方案", not card["intel"]["adopted"] and not card["intel"]["deltas"]
+      and card["intel"]["compare"] is None, card["intel"])
 check("知乎出站有记录", any(r.dest == "zhihu" for r in ctx.gate.records))
 
 

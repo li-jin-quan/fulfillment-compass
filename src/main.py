@@ -206,6 +206,7 @@ else:
         from src import audit, config, guard, llm_client, session, store
         from src.agent import render as agent_render
         from src.agent import runner as agent_runner
+        from src.agent import community as agent_community
         from src.knowledge import private_store
         from src.privacy import egress as egress_mod
 
@@ -512,6 +513,50 @@ else:
             card = agent_render.for_role(ctx.final, role) if ctx.final else None
             return {"run_id": ctx.run_id, "done": ctx.done, "pending": ctx.pending, "events": events,
                     "card": card, "view_role": role}
+
+        def _finished_run(payload, info):
+            ctx = agent_runner.get_run(str(payload.get("run_id") or ""), info["user"])
+            if ctx is None:
+                return None, JSONResponse({"detail": "这次运行已经过期, 重新提交一次"}, status_code=404)
+            if ctx.final is None or ctx.final.get("failed"):
+                return None, JSONResponse({"detail": "方案还没出来"}, status_code=409)
+            return ctx, None
+
+        @app.post("/api/agent/zhida")
+        def api_agent_zhida(payload: dict, request: Request, x_session: str = Header(default="")):
+            """出卡后页面再来取: 知乎直答对这类货、这个目的地的综合答案。只给人看, 不改决策。"""
+            blocked, info = _gate(request, x_session)
+            if blocked:
+                return blocked
+            ctx, err = _finished_run(payload, info)
+            if err:
+                return err
+            out = agent_community.zhida_for_run(ctx)
+            audit.log("zhihu_zhida", result=out.get("status"), user=info["user"], run_id=ctx.run_id,
+                      cached=bool(out.get("cached")))
+            return out
+
+        @app.post("/api/agent/share")
+        def api_agent_share(payload: dict, request: Request, x_session: str = Header(default="")):
+            """经验回流知乎: 生成去标识的经验帖草稿 + 适合回答的知乎问题。系统不替用户发帖。"""
+            blocked, info = _gate(request, x_session)
+            if blocked:
+                return blocked
+            ctx, err = _finished_run(payload, info)
+            if err:
+                return err
+            out = agent_community.share_draft(ctx)
+            audit.log("share_draft", result="blocked" if out.get("blocked") else "ok", user=info["user"],
+                      run_id=ctx.run_id, questions=len(out.get("questions") or []))
+            return out
+
+        @app.get("/api/intel/radar")
+        def api_intel_radar(request: Request, x_session: str = Header(default="")):
+            """出海热点雷达: 知乎热榜里和外贸相关的条目（全站共用 30 分钟缓存）。"""
+            blocked, _ = _gate(request, x_session, rate=False)
+            if blocked:
+                return blocked
+            return agent_community.radar()
 
         @app.get("/api/rules")
         def api_rules(request: Request, x_session: str = Header(default="")):

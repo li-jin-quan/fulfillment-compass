@@ -252,6 +252,8 @@ def _execute(ctx, em, name, args, call_id=None):
        ok="error" not in out.view, alerts=out.alerts)
     if out.alerts and name in ("estimate_landed_cost", "shortlist_channels"):
         em("replan", reason="发现 " + "、".join(tools.ALERT_TEXT.get(a, a) for a in out.alerts) + ", 需要重新规划")
+    if name == "community_intel" and "COMMUNITY_REPLAN" in out.alerts:
+        em("replan", reason="知乎社区共识改变了渠道时效, 之前的渠道筛选作废, 重新规划")
     if name == "submit_decision" and "REJECTED" in out.alerts:
         em("replan", reason="方案没通过复核, 重新调整")
         if ctx.engine == "llm" and ctx.rejects > MAX_REJECTS:

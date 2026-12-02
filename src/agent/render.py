@@ -81,6 +81,7 @@ def build(ctx, failed: str = "") -> dict:
     chan_flags = []
     for cid in ([split["fast"], split["slow"]] if split else [entry["id"]]):
         chan_flags += [{"code": h.id, "message": h.public_message} for h in ctx.hits_by.get(cid, [])]
+        chan_flags += ctx.community_flags.get(cid, [])
     card["decision"] = {
         "channel": {"name": entry["id"], "mode": entry["mode"], "days": entry["days"],
                     "reliability": entry["reliability"], "price_usd": entry["cost_usd"], "flags": chan_flags},
@@ -101,24 +102,78 @@ def build(ctx, failed: str = "") -> dict:
     return card
 
 
+def _https(u) -> str:
+    # 只放行 https 链接（接口返回 javascript: 之类的地址时不渲染成链接）
+    return u if str(u or "").lower().startswith("https://") else ""
+
+
+def _src_view(x: dict) -> dict:
+    return {"title": x["title"], "url": _https(x["url"]), "author": x["author"], "authority": x["authority"],
+            "edited_at": x["edited_at"], "quote": x["quote"], "commercial": x.get("commercial", False),
+            "badge": (x.get("badge") or "")[:40], "source": x.get("source", "search")}
+
+
 def _intel(ctx) -> dict:
-    out = {"items": [], "answers": [], "status": "skipped"}
+    """知乎社区经验: 生效的社区共识（带证据和它改了什么）、待印证的、过滤统计、改变前后对照。"""
+    out = {"status": "skipped", "items": [], "adopted": [], "pending": [], "deltas": [], "filtered": {},
+           "posts": len(ctx.community_posts), "queries": [], "compare": None}
     for it in ctx.intel:
         r = it["result"]
+        out["queries"].append(it["query"] if it.get("mode") != "answers" else "读问题下的回答")
         if not r.ok:
-            out["status"] = out["status"] if out["items"] else r.error
+            if out["status"] in ("skipped",):
+                out["status"] = r.error or "unavailable"
             continue
-        out["status"] = "snapshot" if r.source == "snapshot" else "ok"
         if r.source == "snapshot":
+            out["status"] = "snapshot"
             out["fetched_at"] = r.fetched_at
-        for x in r.items[:3]:
-            # 只放行 https 链接（接口返回 javascript: 之类的地址时不渲染成链接）
-            url = x.url if str(x.url or "").lower().startswith("https://") else ""
-            out["items"].append({"title": x.title, "url": url, "author": x.author, "snippet": x.snippet,
-                                 "votes": x.votes, "authority": x.authority, "topic": it["topic"]})
-        if r.answer:
-            out["answers"].append({"topic": it["topic"], "text": r.answer})
+        elif out["status"] != "snapshot":
+            out["status"] = "ok"
+    a = ctx.community
+    if a:
+        out["filtered"] = a["filtered"]
+        for x in a["adopted"]:
+            out["adopted"].append({"id": x["id"], "label": x["label"], "effect": x["effect_text"], "n": x["n"],
+                                   "personal": x["personal"], "high_authority": x["high_authority"],
+                                   "sources": [_src_view(y) for y in x["sources"]]})
+        for x in a["pending"]:
+            out["pending"].append({"id": x["id"], "label": x["label"], "n": x["n"], "why": x.get("why_pending", ""),
+                                   "sources": [_src_view(y) for y in x["sources"][:1]]})
+        seen = set()
+        for x in out["adopted"] + out["pending"]:
+            for y in x["sources"]:
+                if y["url"] and y["url"] not in seen:
+                    seen.add(y["url"])
+                    out["items"].append({**y, "topic": x["label"]})
+    used = _plan_channels(ctx)
+    out["deltas"] = [d for d in ctx.community_deltas if not d.get("channel") or d["channel"] in used]
+    out["compare"] = _compare(ctx)
     return out
+
+
+def _plan_channels(ctx) -> set:
+    sub = ctx.submission or {}
+    sp = sub.get("split")
+    refs = [sp["fast_ref"], sp["slow_ref"]] if sp else [sub.get("channel_ref")]
+    return {ctx.scored[r]["id"] for r in refs if r in ctx.scored}
+
+
+def _compare(ctx):
+    """社区共识把加急货的首批快线比例调高了: 给出不看知乎时的方案和运费, 让人看清知乎改了什么。"""
+    from . import planner_local, tools
+    sub = ctx.submission or {}
+    sp = sub.get("split")
+    if not sp or not planner_local.community_sea_days(ctx) or not ctx.profile.get("urgent"):
+        return None
+    base = planner_local.base_share(ctx.profile)
+    if sp["fast_share"] <= base or sp["fast_ref"] not in ctx.scored or sp["slow_ref"] not in ctx.scored:
+        return None
+    return {"without": {"fast_share": base, "freight_usd": tools.split_cost(ctx, sp["fast_ref"], sp["slow_ref"], base)},
+            "with": {"fast_share": sp["fast_share"],
+                     "freight_usd": tools.split_cost(ctx, sp["fast_ref"], sp["slow_ref"], sp["fast_share"])},
+            "fast": ctx.scored[sp["fast_ref"]]["id"], "slow": ctx.scored[sp["slow_ref"]]["id"],
+            "by": next((x["label"] for x in (ctx.community or {}).get("adopted", [])
+                        if (x["effect"].get("add_days") or {}).get("海运专线")), "")}
 
 
 def _privacy(ctx) -> dict:
@@ -126,7 +181,8 @@ def _privacy(ctx) -> dict:
     for r in ctx.gate.records:
         recs.append({"dest": r.dest, "kind": r.kind, "bytes": r.bytes, "findings": dict(r.findings),
                      "blocked": r.blocked, "reason": r.reason})
-    kept = ["精确货值、重量、数量（模型只看到档位）", "渠道报价金额、底价、返点、承运商名称", "私有规则的内部备注"]
+    kept = ["精确货值、重量、数量（模型只看到档位）", "渠道报价金额、底价、返点、承运商名称", "私有规则的内部备注",
+            "发给知乎的只有查询词（固定品类词 + 目的地 + 主题）, 不含任何客户信息"]
     if ctx.source == "file":
         kept.append("文件名、品名和文件全文（模型只拿到品类和数量 / 重量 / 货值的区间）")
     red = dict(ctx.safe.counts) if ctx.safe else {}
@@ -205,5 +261,10 @@ def for_role(card: dict, role: str) -> dict:
         c["cost"]["total_usd"] = _round_up(sum(items.values()))
         c["cost"]["price_rounded"] = True
         c["cost"]["warnings"] = [_round_money(w) for w in c["cost"].get("warnings", [])]
+    cmp_ = (c.get("intel") or {}).get("compare")
+    if cmp_:
+        for k in ("without", "with"):
+            cmp_[k]["freight_usd"] = _round_up(cmp_[k]["freight_usd"])
+        cmp_["price_rounded"] = True
     c["view_role"] = "customer"
     return c
