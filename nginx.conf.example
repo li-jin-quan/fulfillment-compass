@@ -1,5 +1,5 @@
 # 履约罗盘 · 域名 + HTTPS 反向代理样例
-# 用法: 填好域名, 放作 nginx.conf, 打开 docker-compose.yml 里的 nginx 段
+# 用法: 填好域名, 放作 nginx.conf, 打开 docker-compose.yml 里的 nginx 段, 并在 .env 里设 TRUST_PROXY=1
 
 server {
     listen 80;
@@ -28,5 +28,8 @@ server {
         proxy_set_header X-Real-IP $remote_addr;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Proto $scheme;
+        # agent 的思考轨迹是流式返回（text/event-stream）, 不能被缓冲, 也要给足时间
+        proxy_buffering off;
+        proxy_read_timeout 180s;
     }
 }

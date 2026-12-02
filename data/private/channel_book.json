@@ -1,0 +1,39 @@
+{
+  "_note": "合成演示数据, 不是任何真实货代或承运商的协议价。生产环境这份文件应挂载进容器、不打包进镜像、不进代码仓库; 这里随仓库提供只为演示。",
+  "version": "2026.12.01-1",
+  "canary": "FC-CANARY-9d41e7c2",
+  "tiers": {
+    "standard": {"label": "标准客户", "client_rebate_pct": 0.0},
+    "vip": {"label": "VIP 客户", "client_rebate_pct": 0.018}
+  },
+  "channels": {
+    "空运专线-普货": {"carrier": "南航系包板A线", "base_cost_per_kg": 31.47, "carrier_rebate_pct": 0.037,
+                    "internal_note": "包板协议到 2027-03, 旺季舱位优先保障"},
+    "海运专线-普货": {"carrier": "中远拼箱B线", "base_cost_per_kg": 6.83, "carrier_rebate_pct": 0.021,
+                    "internal_note": "盐田出, 每周三截关"},
+    "国际快递": {"carrier": "四大快递折扣账号C", "base_cost_per_kg": 54.29, "carrier_rebate_pct": 0.044,
+               "internal_note": "月结账号, 季度量达标才有返点"},
+    "铁路专线": {"carrier": "中欧班列D代理", "base_cost_per_kg": 13.61, "carrier_rebate_pct": 0.019,
+               "internal_note": "汉堡/杜伊斯堡到站, 每周两班, 冬季偶有延误"},
+    "带电专线": {"carrier": "港航带电E线", "base_cost_per_kg": 43.18, "carrier_rebate_pct": 0.031,
+               "internal_note": "UN38.3 + MSDS 缺一不收"}
+  },
+  "private_channels": [
+    {
+      "id": "PRIV-HK-01",
+      "public_name": "美线海快·带电",
+      "mode": "海运专线",
+      "rate_per_kg": 24,
+      "days_min": 16,
+      "days_max": 22,
+      "reliability": 0.86,
+      "supports": ["带电", "普货", "大件"],
+      "lanes": ["美国"],
+      "notes": "美线海运 + 卡派, 可接内置电池（需 UN38.3 + MSDS）",
+      "carrier": "盐田带电海快F线",
+      "base_cost_per_kg": 17.39,
+      "carrier_rebate_pct": 0.026,
+      "internal_note": "只对签了年框的客户开放, 不对外报价单展示底价"
+    }
+  ]
+}

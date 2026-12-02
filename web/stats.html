@@ -72,7 +72,7 @@
     <p>你现在打开的是本地 <b>stats.html</b>, 页面里的 /api/* 请求发给了 file://, 后端接不到, 所以拼图出不来。<br>
     服务正在探测中, 探到就自动跳过去。</p>
     <code id="fw-addr">http://127.0.0.1:8000/stats</code>
-    <p id="fw-tip">要是没自动跳, 双击 <b>D:\jl\oss\hackathon-local\run_server.bat</b> 起服务, 再把上面的地址复制到浏览器打开。</p>
+    <p id="fw-tip">要是没自动跳, 在项目根目录运行 <b>uvicorn src.main:app</b> 起服务, 再把上面的地址复制到浏览器打开。</p>
   </div>
 </div>
 <script>
@@ -82,7 +82,7 @@ if(location.protocol === 'file:'){
   probe.onload = function(){ location.replace('http://127.0.0.1:8000/stats'); };
   probe.onerror = function(){
     document.getElementById('fw-tip').innerHTML =
-      '服务没起。双击 <b>D:\\jl\\oss\\hackathon-local\\run_server.bat</b> 起服务, 再把上面的地址复制到浏览器打开。';
+      '服务没起。在项目根目录运行 <b>uvicorn src.main:app</b> 起服务, 再把上面的地址复制到浏览器打开。';
   };
   probe.src = 'http://127.0.0.1:8000/probe.png?t=' + Date.now();
 }
@@ -174,6 +174,13 @@ async function load(){
     document.getElementById('dash').style.display='none';
     return;
   }
+  if(r.status === 403){
+    document.getElementById('err').textContent = '运行看板只对内部账号开放, 换内部账号登录';
+    document.getElementById('lock').style.display='block';
+    document.getElementById('dash').style.display='none';
+    Captcha.init();
+    return;
+  }
   if(r.status === 401){
     document.getElementById('err').textContent = '登录过期了, 重新拖拼图再登';
     document.getElementById('lock').style.display='block';
@@ -200,7 +207,7 @@ async function load(){
   eng.innerHTML = Object.keys(be).length ? Object.keys(be).map(k=>{
     const pct = tot ? Math.round(be[k].count/tot*100) : 0;
     return `<div style="margin-bottom:12px"><div style="display:flex;justify-content:space-between;font-size:13px;margin-bottom:6px">
-      <span class="tag ${k==='ai'?'ai':'rule'}">${k==='ai'?'AI 在线':'本地规则'}</span><span>${be[k].count} 次 · ${pct}%</span></div>
+      <span class="tag ${k==='ai'?'ai':'rule'}">${k==='ai'?'模型规划':'本地规划'}</span><span>${be[k].count} 次 · ${pct}%</span></div>
       <div class="bar"><i style="width:${pct}%"></i></div></div>`;
   }).join('') : '<div class="sub">还没有数据</div>';
 

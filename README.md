@@ -1,90 +1,78 @@
-# Fulfillment Compass (跨境履约参谋)
+# Fulfillment Compass（履约罗盘）
 
-AI copilot that turns one shipment description into one decision card:
-channel shortlist, HS-code pre-check, landed-cost breakdown, warehouse restock,
-and FX settlement window.
+**会追问、会改主意，但碰不到你底价的跨境履约 agent。**
 
-Team: 履约罗盘 | Track: AI x Global | Event: Zhihu Hackathon S3, Bay Area Season
+说一句货的情况或丢一张发票，agent 一步步调用工具：HS 归类、查资质、筛渠道、算到岸成本；缺信息先问你，超预算自己改成分批方案；最后出一张决策卡（渠道、报关预检、到岸成本、补货、结汇、知乎社区情报）。
 
-## Run it on your machine
+客户隐私在本地脱敏，协议底价、返点、承运商、内部规则只在本地计算；每一次发给外部的内容都在页面右栏实时列出、可展开核对。
+
+Team: 履约罗盘 | Track: AI × 出海 | Event: Zhihu Hackathon S3, Bay Area Season
+
+## 本机运行
 
 ```bash
 pip install -r requirements.txt
+pip install -r requirements-ocr.txt      # 可选: 图片发票本地 OCR（约 200MB）
 uvicorn src.main:app --host 127.0.0.1 --port 8000
 ```
 
-Open `http://127.0.0.1:8000`. The page and the API run in the same process.
-Drag the slide puzzle into place, then sign in with `admin` and the on-site
-password (see `docs/DEMO.md`). The token stays in the browser tab. `/stats`
-uses the same gate.
-No API key needed. It runs on local rules.
+打开 `http://127.0.0.1:8000`。不配任何密钥也能跑：本地规划器用同一套工具，照样追问、重规划、出卡。
 
-Command line works too:
+接模型（OpenAI 兼容、支持函数调用）和知乎开放平台：
 
 ```bash
-python src/main.py "1000件蓝牙耳机 货值5万美元 200kg 发美国"
-python src/main.py --file data/test_invoice.xlsx
+export LLM_API_KEY=... LLM_BASE_URL=https://api.deepseek.com/v1 LLM_MODEL=deepseek-chat
+export ZHIHU_ACCESS_SECRET=...           # developer.zhihu.com 个人中心新建
 ```
 
-## Where to start reading
+账号：demo 模式下只有内置的 `admin`；评委测试账号（内部 / 客户两种角色）用 `USERS_JSON` 配置，见 `.env.example`。公网部署见 `docs/PRODUCTION.md`。
 
-Read in this order. Each step builds on the last one.
-
-1. `src/main.py` - `decide()`. The whole flow, about 20 lines.
-2. `src/agents/parser_agent.py` - turn one sentence into a cargo profile.
-3. `src/agents/channel_agent.py` - hard filters first (battery, weight), then score.
-4. `src/agents/customs_agent.py` - HS code, certs, inspection risk, and the
-   four customs documents check. LLM helps with classification only.
-5. `src/cost_engine.py` - landed cost. Pure math, no LLM.
-6. `src/agents/ops_agent.py` - restock amount and FX window.
-7. `src/agents/doc_agent.py` - xlsx / pdf / csv / txt / image import.
-8. `src/config.py` - startup validation. Production refuses to boot without a
-   password hash and a session secret.
-9. `src/guard.py` - the gate: slide puzzle, login lock, rate limit, LLM budget, cache.
-10. `src/session.py` and `src/audit.py` - server-side sessions you can revoke,
-    plus JSON Lines security audit.
-11. `web/index.html` - four agent cards. One file, no build step.
-
-One rule to keep in mind: language understanding goes to the LLM. Money math
-stays in code. If the LLM fails, the card still comes out from local rules.
-
-## Run the checks
+命令行：
 
 ```bash
-python tests/test_pipeline.py
-python tests/test_api.py
+python src/main.py --agent "1000件蓝牙耳机 货值5万美元 加急 发美国 运费预算不超1.1万美元"   # agent, 会在终端里追问
+python src/main.py "1000件蓝牙耳机 货值5万美元 200kg 发美国"                             # 本地流水线, 零依赖
+python src/main.py --file data/test_invoice.xlsx --agent
 ```
 
-40 pipeline checks + 47 API checks. No API key needed. The image test uses a mock.
+## 从哪开始读
 
-## Demo safety
+1. `docs/ARCHITECTURE.md` — 数据怎么流、模型用在哪不用在哪
+2. `docs/PRIVACY.md` — 隐私与商业机密：分级、出站口、盲区与对策、分级落地
+3. `src/agent/tools.py` — 8 个工具：模型看到什么、真值留在哪
+4. `src/agent/runner.py` — 驱动循环、追问暂停续跑、兜底切换
+5. `src/agent/policy.py` — 方案复核
+6. `src/privacy/egress.py` — 出站口
+7. `src/knowledge/private_store.py` — 私有知识库（渠道账本 + 规则本）
+8. `src/agents/` + `src/cost_engine.py` — 确定性业务计算
+9. `web/index.html` — 单文件页面
 
-Do not put a real LLM key on a public demo. Local rules finish the whole flow.
-`LLM_DAILY_LIMIT` caps model calls. When the budget runs out, the app switches
-to local rules and the page still works. See `docs/DEMO.md` for the full setup.
+一条规矩：**判断交给模型，算钱留在代码；机密不进上下文。** 模型挂了，卡照样出。
 
-## Decision card output
+## 测试
 
-1. Channel pick - candidates scored by cost / speed / reliability
-2. Customs pre-check - HS code suggestion, declaration elements, inspection risk,
-   plus a four-document completeness check
-3. Landed-cost breakdown - freight, duty, storage, last mile, FX loss
-4. Warehouse restock - how much and when
-5. FX settlement - rate position and suggested window
+```bash
+python tests/test_pipeline.py   # 业务流水线与回归（76）
+python tests/test_api.py        # 登录、会话、安全头、限流、落库（47）
+python tests/test_privacy.py    # 识别、脱敏还原、白名单、出站口、注入（176）
+python tests/test_zhihu.py      # 知乎开放平台客户端（80）
+python tests/test_agent.py      # agent 规划、重规划、追问、注入、零泄露、角色、接口（154）
+```
 
-## Honest scope
+不联网、不需要真密钥：模型和知乎接口都用假实现回放。
 
-Advisory only. Does not replace a licensed customs broker, does not issue legally
-binding declarations, and does not guarantee duty outcomes. Every suggestion
-carries its source basis.
+## 文档
 
-## Architecture
+- `docs/PLAN.md` — 产品说明计划书（提交用草稿）
+- `docs/DEMO.md` — 评委体验路线、账号、额度闸门
+- `docs/ROADSHOW.md` — 3 分钟路演稿与 QA
+- `docs/PRODUCTION.md` — 公网部署与投产检查清单
 
-Input -> parser agent -> [channel / customs / warehouse / FX] agents -> cost
-engine -> one-page decision card with source trace.
+## 诚实边界
+
+辅助决策建议，不替代报关行，不出具法律效力报关单，不承诺税率结果。渠道报价、协议底价和规则是合成演示数据。敏感信息识别基于规则，可能漏检，所以每一次出站都摆在页面上供核对，机密数据由出站口硬拦截。
 
 ## Timeline
 
-- Build modules on weekday evenings, runnable version before 2026-12-04
-- Submission window 2026-12-05 10:00 to 2026-12-07 10:00 (upload only)
-- Finalist notice 2026-12-11, Shenzhen pitch 2026-12-19
+- 作品提交 2026-12-05 10:00 — 12-07 10:00
+- 初审 12-07 — 12-11，前 15 名 12-19 深圳路演

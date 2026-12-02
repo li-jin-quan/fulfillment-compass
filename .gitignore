@@ -6,3 +6,10 @@ venv/
 *.log
 .DS_Store
 node_modules/
+
+# 运行时生成的数据库、审计日志、情报快照
+data/*.db
+data/*.db-wal
+data/*.db-shm
+data/intel_snapshot.json
+.multi-llm/

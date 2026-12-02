@@ -1,111 +1,91 @@
-# 履约罗盘 · 生产部署说明
+# 履约罗盘 · 部署说明（公网体验链接用这份）
 
-> 这份是"真上线"用的。演示现场用 `DEMO.md` 那套（本机一个进程）就够。
-> 域名 / LLM key 到位后照这份接，不用改代码。
+> 比赛要求提交"评委无需本地环境即可完整体验"的链接。AiWorks 一键部署只支持 Node 后端且不支持数据库，本项目是 Python + SQLite，所以用**云主机 / CloudBase 云托管跑 Docker**。
 
 ---
 
-## 一、这次企业级改造做了什么
+## 一、安全基线（这次改造之后的）
 
 | 块 | 内容 | 文件 |
 |---|---|---|
-| 启动校验 | 生产缺密码哈希或会话密钥直接拒绝启动，不带着隐患跑 | `src/config.py` |
-| 密码哈希 | PBKDF2-SHA256 24 万轮；源码里没有默认密码，demo 哈希只在本机生效 | `src/config.py` |
-| 滑块拼图 | 一次性凭证绑 IP、90 秒过期、出题限流，缺口坐标只在服务端 | `src/guard.py` + `/api/captcha` |
-| 登录门 | 连续失败锁定、服务端会话、登录即轮换防会话固定 | `src/guard.py` + `src/session.py` |
-| 会话撤销 |  token 只存哈希进 SQLite；支持登出、闲置 30 分钟、绝对 8 小时 | `POST /api/logout` |
-| 审计日志 | 登录/拼图/拒绝/决策全部写 JSON Lines，不记明文密码和 token | `src/audit.py` + `/api/audit` |
-| 安全响应头 | CSP / nosniff / DENY / no-referrer / 请求 ID，生产额外加 HSTS | `src/main.py` 中间件 |
-| 决策落库 | 每次调用写 SQLite，记输入/品类/HS/引擎/耗时/成功，历史不丢 | `src/store.py` |
-| 运行看板 | 总调用数、成功率、AI/规则占比、平均耗时、LLM 用量、最近10次 | `/api/stats` + `/stats` 页面 |
-| 健康检查 | `/api/health` 带环境标识和决策计数，挂监控用 | `src/main.py` |
-| API 测试 | 47 项：安全头/哈希/拼图/会话/锁定/审计/限流/落库/看板/上传 | `tests/test_api.py` |
-| 容器化 | Dockerfile + docker-compose + nginx 反代样例 | 根目录 |
-| 配置 | `.env.example` 集中管理密钥/限额/LLM key | 根目录 |
+| 启动校验 | 生产缺密码哈希或会话密钥直接拒绝启动 | `src/config.py` |
+| 账号与角色 | 多账号；internal / customer 两种角色；每个账号可配同时在线会话数 | `USERS_JSON` |
+| 滑块拼图 | 一次性凭证绑 IP、90 秒过期、出题限流 | `src/guard.py` |
+| 会话 | 服务端会话（只存 token 哈希）、可撤销、闲置 30 分钟 / 绝对 8 小时 | `src/session.py` |
+| 角色隔离 | 规则、看板、审计接口只对内部账号开放；客户账号的卡片和事件流在服务端裁掉内部字段 | `src/main.py` `src/agent/render.py` |
+| 出站口 | 所有发往模型 / 知乎的内容统一检查，机密命中整次拦截 | `src/privacy/egress.py` |
+| 私有知识库 | 只读挂载，不进镜像 | `docker-compose.yml` |
+| 落库 | 只存脱敏摘要，不存文件名 | `src/store.py` |
+| 审计 | 登录、拒绝、决策、规则开关、每次运行的出站统计，JSON Lines | `src/audit.py` |
+| 安全响应头 | CSP / nosniff / DENY / no-referrer / 请求 ID；生产加 HSTS | `src/main.py` |
 
-**测试**：pipeline 40 项 + API 47 项 = **87 项全绿**。
-
----
-
-## 二、本地起生产服务（不要域名）
+## 二、上线步骤
 
 ```bash
-cd D:/jl/oss/hackathon-local
+git clone <仓库> && cd fulfillment-compass
 cp .env.example .env
-# 生产部署先生成密码哈希并把 APP_ENV 改成 production：
-#   python -m src.config --hash "你的强密码"
-#   把输出整串填进 ADMIN_PASSWORD_HASH，SESSION_SECRET 填至少 32 字符随机串
+# 哈希里有 $, Docker Compose 会把它当变量展开、截断哈希: .env 里的哈希和 USERS_JSON 一律用单引号包起来
+python -m src.config --hash "管理员密码"     # 填 ADMIN_PASSWORD_HASH='...'
+
+python -m src.config --hash "评委测试密码"   # 填进 USERS_JSON 的 judge
+python -m src.config --hash "客户测试密码"   # 填进 USERS_JSON 的 buyer
+python -c "import secrets; print(secrets.token_hex(32))"   # 填 SESSION_SECRET
+# 可选: LLM_API_KEY / LLM_BASE_URL / LLM_MODEL（OpenAI 兼容、支持函数调用）
+# 可选: ZHIHU_ACCESS_SECRET（developer.zhihu.com 个人中心新建）
+mkdir -p var
 docker compose up -d
+curl -s localhost:8000/api/health
 ```
 
-- 决策页：`http://localhost:8000/`（admin 登录，密码见 `DEMO.md`）
-- 看板：`http://localhost:8000/stats`（同一个账号登录）
+私有知识库从 `data/private/` 只读挂载到容器 `/app/private`；运行时数据（库、审计、情报快照）在 `./var/`。
 
-Windows 也可以直接双击 `start.bat`（那是 demo 模式，别拿去对外）。
+**从旧版升级**：旧版把决策库放在 `./data/decisions.db`。升级后先迁移（迁移时会把旧记录里的原文换成脱敏摘要、文件名只留扩展名，可重复执行）：
 
----
+```bash
+DECISIONS_DB=var/decisions.db python -m src.store --migrate data/decisions.db
+```
+
+升级后旧会话会全部失效（会话表新增了凭据指纹），所有人重新登录一次即可。
 
 ## 三、投产前检查清单（一条都别跳）
 
-1. `APP_ENV=production` —— 少这一条，内置演示密码还开着
-2. `ADMIN_PASSWORD_HASH` 用 `python -m src.config --hash` 现生成，不给默认值
-3. `SESSION_SECRET` 至少 32 字符随机串，**固定写死在 .env**，别让它每次启动随机（否则所有人被踢下线）
-4. `curl -I https://你的域名/api/health` 看响应头：HSTS / CSP / nosniff / X-Frame-Options 都要在
-5. 登录后看 `/api/audit`，确认登录事件有留痕
-6. 退出登录后再拿旧 token 打 `/api/stats`，必须是 401
-7. 连错 5 次密码，第 6 次即使密码对也必须被锁
+1. `APP_ENV=production`（仓库公开，demo 模式的内置演示密码不安全）
+2. `ADMIN_PASSWORD_HASH`、`USERS_JSON` 里的哈希都是现生成的，并且在 `.env` 里用单引号包住（否则启动会报"哈希格式不对"）；测试账号的 `max_sessions` 调大到评委人数以上
+3. `SESSION_SECRET` 至少 32 字符、固定写在 `.env`（每次随机会让所有人掉线）
+4. 前面有 nginx 时 `TRUST_PROXY=1`；没有反代时保持 0
+5. `curl -I https://你的域名/api/health` 看响应头：HSTS / CSP / nosniff / X-Frame-Options
+6. 用客户测试账号登录：`/api/rules`、`/api/stats`、`/api/audit` 都应是 403；决策卡里没有"内部：底价与毛利"
+7. 用内部账号跑一次「加急耳机 · 超预算」，右栏出站记录展开看一遍，确认没有底价、承运商名称
+8. 退出登录后用旧 token 打 `/api/me`，必须 401
+9. 私有规则全部恢复默认
 
-> 配置不合规时服务**启动即报 `ConfigError` 退出**，不会默默降级到不安全模式。这是故意的。
+> 配置不合规时服务**启动即报 `ConfigError` 退出**，不会默默降级到不安全模式。
 
----
+## 四、接域名 + HTTPS
 
-## 四、接域名 + HTTPS（域名到位后）
-
-1. `.env` 里 `APP_ENV=production` / `ADMIN_PASSWORD_HASH` / `SESSION_SECRET` 三项必须齐，缺一启动就失败
-2. `nginx.conf.example` 复制成 `nginx.conf`，把 `your-domain.com` 换成真域名（2 处）
-3. 打开 `docker-compose.yml` 里注释掉的 `nginx` 段
-4. 首次申请证书：
+1. `nginx.conf.example` 复制成 `nginx.conf`，把 `your-domain.com` 换成真域名（2 处）。里面已经关掉了代理缓冲（agent 轨迹是流式返回的）
+2. 打开 `docker-compose.yml` 里的 `nginx` 段；`.env` 里 `TRUST_PROXY=1`
+3. 首次申请证书：
    ```bash
    mkdir -p certbot/conf certbot/www
    docker run --rm -it -p 80:80 -v "$PWD/certbot/www:/var/www/certbot" \
      certbot/certbot certonly --standalone -d 你的域名 \
      --email 你的邮箱 --agree-tos --no-eff-email
    ```
-5. 续期（certbot 证书 90 天有效）：
-   ```bash
-   docker run --rm -v "$PWD/certbot/conf:/etc/letsencrypt" \
-     -v "$PWD/certbot/www:/var/www/certbot" certbot/certbot renew
-   docker compose exec nginx nginx -s reload
-   ```
-6. `docker compose up -d`，浏览器开 `https://你的域名/`
+4. `docker compose up -d`，浏览器开 `https://你的域名/`
 
----
+## 五、模型与知乎
 
-## 五、LLM key 要不要填
-
-**演示现场：不填。** 本地规则兜底能跑完整链路，token 一分不烧，评委看到的是产品降级不是 500。
-
-**真要接**（比如评委明确要求看 AI 归类能力）：
-- `.env` 里填 `LLM_API_KEY` + `LLM_BASE_URL` + `LLM_MODEL`
-- 图片识别再填 `LLM_VISION_MODEL`
-- **务必设 `LLM_DAILY_LIMIT`**（默认 60），用完自动降级，链接被转发出去也烧不到飞起
-- 看板页能实时看到今日用了几次
-
----
+- **模型**：建议接真 key（这是"AI 场景价值"的核心），用 `LLM_DAILY_LIMIT` 和 `AGENT_DAILY_RUNS_PER_IP` 控制花费。额度用完自动切本地规划，不报错。不支持函数调用的模型会自动改用 JSON 动作协议。
+- **知乎**：`ZHIHU_ACCESS_SECRET` 配上后，agent 会查社区讨论作为风险佐证。成功结果存进 `INTEL_SNAPSHOT`，现场断网时用快照。
 
 ## 六、数据在哪
 
-- 决策库：`data/decisions.db`（docker 里挂载到容器 `/app/data/decisions.db`）
-- 想看原始记录：
-  ```bash
-  python -c "from src.store import stats; import json; print(json.dumps(stats(),ensure_ascii=False,indent=2))"
-  ```
-- 换库路径：环境变量 `DECISIONS_DB`
-
----
+- 决策库、会话库、审计日志、情报快照：`./var/`（容器内 `/app/var`）
+- 私有知识库：`./data/private/`（容器内 `/app/private`，只读）
+- 看原始统计：内部账号打开 `/stats`
 
 ## 七、诚实边界（对外别吹过头）
 
-这是**一套能跑的决策辅助系统**，不是生产级报关 SaaS。对外口径：
-- ✅ "四位 Agent 接力、可导 Excel/PDF/图片、有登录和用量闸门、有运行看板"
-- ❌ 别说"企业级报关系统""AI 自动报关"——`诚实边界` 字段里写得很清楚：辅助决策，不替代报关行，不出具法律效力报关单
+- ✅ "会追问、会重规划的履约 agent；客户隐私和底价不出站，每次出站可审计；角色隔离；模型不可用时本地规划兜底"
+- ❌ 别说"企业级报关系统""AI 自动报关""百分之百脱敏"：识别器有漏检可能，所以才把出站内容摆出来给人看；渠道价格和规则是合成演示数据

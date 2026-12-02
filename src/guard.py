@@ -19,8 +19,6 @@ import threading
 import time
 from collections import defaultdict, deque
 
-from PIL import Image, ImageDraw
-
 from src import audit, config, session
 
 CFG = config.Config()
@@ -108,7 +106,10 @@ def login(username: str, password: str, voucher: str = None,
     if locked:
         return None, f"试错了太多次, {left} 秒后再来"
 
-    if username != CFG.admin_user or not password_ok(password):
+    account = CFG.users.get(username)
+    # 账号不存在也照样算一次哈希, 不让响应时间泄露"这个账号存在"
+    ok = config.verify_password(password, account["hash"] if account else CFG.password_hash)
+    if not account or not ok:
         _fail(ip, username, "bad_credentials")
         return None, "账号或密码不对"
 
@@ -118,8 +119,9 @@ def login(username: str, password: str, voucher: str = None,
             return None, "先拖开拼图"
 
     _reset_fails(ip, username)
-    token = session.issue(CFG.admin_user, ip, CFG)
-    audit.log("login", result="ok", ip=ip, user=username, token=token)
+    token = session.issue(username, ip, CFG, role=account["role"], tier=account["tier"],
+                          max_sessions=account["max_sessions"], cred=cred_fingerprint(account["hash"]))
+    audit.log("login", result="ok", ip=ip, user=username, role=account["role"], token=token)
     return token, ""
 
 
@@ -131,6 +133,47 @@ def logout(token: str, ip: str = "") -> bool:
 
 def session_ok(token: str) -> bool:
     return session.resolve(token, CFG) is not None
+
+
+def cred_fingerprint(password_hash: str) -> str:
+    """凭据指纹: 改密后旧会话对不上, 立即失效。只存哈希的哈希前缀, 还原不出任何东西。"""
+    return hashlib.sha256(("cred|" + (password_hash or "")).encode("utf-8")).hexdigest()[:24]
+
+
+def session_info(token: str):
+    """有效会话返回 {"user", "role", "tier", ...}, 否则 None。
+    角色和档位每次都按**当前**账号配置取: 账号被删、被改密, 旧会话立即作废; 被降权, 下一个请求就按新角色。"""
+    info = session.resolve(token, CFG)
+    if info is None:
+        return None
+    account = CFG.users.get(info["user"])
+    if account is None or info.get("cred") != cred_fingerprint(account["hash"]):
+        session.revoke(token)
+        audit.log("session_revoked", result="ok", user=info["user"],
+                  reason="account_removed" if account is None else "credential_changed")
+        return None
+    info["role"], info["tier"] = account["role"], account["tier"]
+    info.pop("cred", None)
+    return info
+
+
+_runs_day = defaultdict(int)
+_runs_date = {"d": time.strftime("%Y-%m-%d")}
+
+
+def allow_run(ip: str) -> tuple:
+    """每个 IP 每天能跑几次 agent（防止额度被刷穿）。"""
+    with _lock:
+        today = time.strftime("%Y-%m-%d")
+        if _runs_date["d"] != today:
+            _runs_date["d"] = today
+            _runs_day.clear()
+        k = ip or "unknown"
+        if _runs_day[k] >= CFG.agent_runs_per_ip:
+            audit.log("agent_quota", result="denied", ip=ip)
+            return False, "今天这个网络的试用次数用完了, 明天再来"
+        _runs_day[k] += 1
+        return True, ""
 
 
 def _png(img):
@@ -164,7 +207,10 @@ def captcha_allowed(ip: str) -> bool:
 
 
 def captcha_new(ip: str = "") -> dict:
-    """出一道滑块拼图。缺口横坐标只留服务端, 凭证后面绑同一个 IP。"""
+    """出一道滑块拼图。缺口横坐标只留服务端, 凭证后面绑同一个 IP。
+    Pillow 在这里才导入: 命令行和本地流水线不需要装它。"""
+    from PIL import Image, ImageDraw
+
     x = 24 + secrets.randbelow(BG_W - PW - 48)
     y = 14 + secrets.randbelow(BG_H - PH - 28)
 

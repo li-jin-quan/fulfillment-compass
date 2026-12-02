@@ -26,6 +26,7 @@ os.environ["DEMO_IP_LIMIT"] = "120"
 os.environ["LLM_DAILY_LIMIT"] = "2"
 os.environ["LOGIN_MAX_FAIL"] = "3"
 os.environ["LOGIN_LOCK_MIN"] = "1"
+os.environ["ADMIN_MAX_SESSIONS"] = "1"   # 这组测试按"同账号单会话"验证旧会话作废
 
 from fastapi.testclient import TestClient
 

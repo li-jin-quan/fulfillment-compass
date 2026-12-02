@@ -41,27 +41,46 @@ def init_db():
                     created_at  REAL NOT NULL,
                     last_seen   REAL NOT NULL,
                     expires_at  REAL NOT NULL,
-                    revoked     INTEGER NOT NULL DEFAULT 0
+                    revoked     INTEGER NOT NULL DEFAULT 0,
+                    role        TEXT NOT NULL DEFAULT 'internal',
+                    tier        TEXT NOT NULL DEFAULT 'standard',
+                    cred        TEXT NOT NULL DEFAULT ''
                 )
             """)
+            # 老库升级: 补 role / tier 两列
+            cols = {r[1] for r in c.execute("PRAGMA table_info(sessions)").fetchall()}
+            if "role" not in cols:
+                c.execute("ALTER TABLE sessions ADD COLUMN role TEXT NOT NULL DEFAULT 'internal'")
+            if "tier" not in cols:
+                c.execute("ALTER TABLE sessions ADD COLUMN tier TEXT NOT NULL DEFAULT 'standard'")
+            if "cred" not in cols:
+                c.execute("ALTER TABLE sessions ADD COLUMN cred TEXT NOT NULL DEFAULT ''")
             c.execute("CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user)")
             c.execute("CREATE INDEX IF NOT EXISTS idx_sessions_exp ON sessions(expires_at)")
 
 
-def issue(user: str, ip: str = "", cfg: config.Config = None) -> str:
-    """登录成功发一个新 token。同一用户旧会话先作废 —— 防会话固定。"""
+def issue(user: str, ip: str = "", cfg: config.Config = None, role: str = "internal",
+          tier: str = "standard", max_sessions: int = 1, cred: str = "") -> str:
+    """登录成功发一个新 token（每次都是新 token, 防会话固定）。
+    同一账号同时在线超过 max_sessions 个时, 最早的那些作废。
+    多位评委共用一个测试账号时把 max_sessions 调大, 就不会互相踢下线。"""
     cfg = cfg or config.Config()
     token = secrets.token_urlsafe(32)
     now = time.time()
+    keep = max(1, int(max_sessions)) - 1
     with _lock:
         with sqlite3.connect(DB_PATH, timeout=10) as c:
-            c.execute("UPDATE sessions SET revoked=1 WHERE user=? AND revoked=0", (user,))
+            alive = [r[0] for r in c.execute(
+                "SELECT token_hash FROM sessions WHERE user=? AND revoked=0 AND expires_at>? "
+                "ORDER BY created_at DESC", (user, now)).fetchall()]
+            for h in alive[keep:]:
+                c.execute("UPDATE sessions SET revoked=1 WHERE token_hash=?", (h,))
             c.execute(
                 """INSERT INTO sessions
-                   (token_hash, user, ip, created_at, last_seen, expires_at, revoked)
-                   VALUES (?,?,?,?,?,?,0)""",
+                   (token_hash, user, ip, created_at, last_seen, expires_at, revoked, role, tier, cred)
+                   VALUES (?,?,?,?,?,?,0,?,?,?)""",
                 (_fingerprint(token), user, ip, now, now,
-                 now + cfg.session_max_hours * 3600),
+                 now + cfg.session_max_hours * 3600, role, tier, cred),
             )
     return token
 
@@ -76,7 +95,7 @@ def resolve(token: str, cfg: config.Config = None) -> dict | None:
     with _lock:
         with sqlite3.connect(DB_PATH, timeout=10) as c:
             row = c.execute(
-                """SELECT user, ip, created_at, last_seen, expires_at
+                """SELECT user, ip, created_at, last_seen, expires_at, role, tier, cred
                    FROM sessions
                    WHERE token_hash=? AND revoked=0 AND expires_at>? AND last_seen>?""",
                 (_fingerprint(token), now, idle_cut),
@@ -88,6 +107,7 @@ def resolve(token: str, cfg: config.Config = None) -> dict | None:
     return {
         "user": row[0], "ip": row[1],
         "created_at": row[2], "last_seen": row[3], "expires_at": row[4],
+        "role": row[5] or "internal", "tier": row[6] or "standard", "cred": row[7] or "",
     }
 
 
