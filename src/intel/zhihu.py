@@ -5,11 +5,18 @@
   鉴权: 请求头 Authorization: Bearer <access_secret>; X-Request-Timestamp: 秒级 Unix 时间戳（与服务端相差不超过 10 分钟）;
         Content-Type: application/json
   知乎搜索  GET  https://developer.zhihu.com/api/v1/content/zhihu_search   Query(必填) Count(默认10, 最大10)
+            SortBy 可按编辑时间过滤。EditTime:none:(1750000000,) 保留该秒级时间戳及之后的结果和原排序。
   全网搜索  GET  https://developer.zhihu.com/api/v1/content/global_search  Query(必填) Count(默认10, 最大20)
             两者响应: {"Code":0,"Message":"success","Data":{"HasMore":false,"Items":[Item...]}}
             Item: Title, ContentType, ContentID, ContentText(摘要, 全网搜索里高亮用 <em>), Url, CommentCount,
-                  VoteUpCount, AuthorName, AuthorityLevel(字符串 "1"~"4"), EditTime ...
-            错误码: 10001 参数错误 / 20001 鉴权失败 / 30001 频率限制 / 90001 内部错误
+                  VoteUpCount, AuthorName, AuthorityLevel(字符串 "1"~"4"), EditTime, AuthorBadgeText ...
+  热榜      GET  https://developer.zhihu.com/api/v1/content/hot_list  Limit(1..30)
+            Data: {Total, Items: [{Title, Url, ThumbnailUrl, Summary}]}，条目为问题和文章。
+  问题推荐  GET  https://developer.zhihu.com/api/v1/user/question_recommendations  Query, Count(1..20)
+            Data: {Items: [{Title, Url}]}
+  问题回答  GET  https://developer.zhihu.com/api/v1/content/question_answers  QuestionUrl, Offset(≥0), Limit(1..50)
+            Data: {Items: [{ContentType: "answer", ContentToken, Url, Summary}], Paging: {IsEnd, NextOffset, Totals}}
+  问题发现  问题推荐和问题回答共享平台每日 100 次额度（未实名 10 次），按北京时间自然日计。
   直答      POST https://developer.zhihu.com/v1/chat/completions
             body {"model": "zhida-fast-1p5" | "zhida-thinking-1p5" | "zhida-agent", "messages": [...], "stream": false}
             响应 OpenAI 格式 choices[0].message.content; 错误 {"error": {"message","type","param","code"}}
@@ -27,16 +34,21 @@
         title: str
         url: str
         author: str
-        snippet: str        # ContentText 去掉所有 HTML 标签（如 <em>）, 压缩空白, 超过 160 字截断并在末尾加 "…"
+        snippet: str        # 搜索取 ContentText，热榜和问题回答取 Summary。去标签、压缩空白，超过 160 字截断加 "…"
         votes: int
         comments: int
         authority: str      # AuthorityLevel 原样字符串, 没有就 ""
         content_type: str
+        edited_at: int = 0  # 搜索的 EditTime，接受非负整数（排除 bool）或纯数字字符串
+        badge: str = ""     # 搜索的 AuthorBadgeText，去标签、压缩空白，超过 40 字截断加 "…"
+        body: str = ""      # 与 snippet 取同一原文，去标签、压缩空白，超过 600 字截断加 "…"
+        question_url: str = ""  # 可识别时为 https://www.zhihu.com/question/<数字>
 
     @dataclass
     class IntelResult:
         ok: bool
-        source: str                 # "zhihu_search" | "global_search" | "zhida" | "snapshot" | "disabled"
+        source: str                 # "zhihu_search" | "global_search" | "zhida" | "hot_list" | "question_recommendations"
+                                    # | "question_answers" | "snapshot" | "disabled"
         items: list[IntelItem]
         answer: str | None = None   # 直答的回答正文（去首尾空白, 超过 1200 字截断加 "…"）
         error: str | None = None    # None | "disabled" | "timeout" | "auth" | "rate_limited" | "bad_request"
@@ -47,14 +59,25 @@
     class ZhihuClient:
         def __init__(self, secret: str | None = None, base: str = "https://developer.zhihu.com",
                      timeout: float = 4.0, transport=None, clock=time.time,
-                     cache_ttl: float = 600.0, snapshot_path: str | None = None):
+                     cache_ttl: float = 600.0, snapshot_path: str | None = None,
+                     discovery_ttl: float = 86400.0, discovery_daily_cap: int = 80):
             secret 为 None 时读环境变量 ZHIHU_ACCESS_SECRET; 空串视为未配置。
         def enabled(self) -> bool
-        def search(self, query: str, count: int = 5, source: str = "zhihu") -> IntelResult
+        def search(self, query: str, count: int = 5, source: str = "zhihu", since: int | None = None) -> IntelResult
             source="zhihu" -> zhihu_search（Count 夹到 1..10）; source="global" -> global_search（Count 夹到 1..20）;
             其他 source 值 -> ok=False, error="bad_request", 不发请求。
             query 去首尾空白; 空串 -> ok=False, error="bad_request", 不发请求; 超过 100 字符截断到 100。
-            URL 用 urllib.parse.urlencode 拼 Query 和 Count（顺序 Query 在前）。
+            URL 用 urllib.parse.urlencode 按顺序拼 Query、Count。知乎搜索传入非负整数 since（排除 bool）时追加 SortBy。
+            无效 since 或全网搜索传入 since 时返回 bad_request。
+        def hot_list(self, limit: int = 30) -> IntelResult
+            Limit 夹到 1..30，query 为空，条目的 content_type 为 "hot"。
+        def recommend_questions(self, query: str, count: int = 5) -> IntelResult
+            query 规则同搜索，按顺序拼 Query、Count（夹到 1..20），条目的 content_type 为 "question"。
+        def question_answers(self, question_url: str, limit: int = 10) -> IntelResult
+            按顺序拼 QuestionUrl、Offset=0、Limit（夹到 1..20），只取第一页。query 和条目的 question_url
+            都使用规范链接，条目的 content_type 为 "answer"。无效问题链接返回 bad_request。
+        问题链接接受 http 或 https，主机名为 zhihu.com 或 www.zhihu.com（忽略大小写），路径以 /question/<数字> 段开头。
+        规范化时仅保留数字 ID，去掉后续路径、查询参数和片段。Count 和 Limit 必须是整数（排除 bool）。
         def answer(self, question: str, model: str = "zhida-fast-1p5") -> IntelResult
             POST JSON {"model": model, "messages": [{"role": "user", "content": question}], "stream": false}
             （json.dumps(..., ensure_ascii=False).encode("utf-8")）。question 规则同 query（空串 bad_request, 截断 300 字）。
@@ -73,18 +96,28 @@
         HTTP 400 / 404 / 422                   -> "bad_request"
         HTTP >= 500                            -> "server"
         HTTP 2xx 但不是 JSON、或缺 Data/choices    -> "bad_response"
-        JSON 里 Code: 10001 -> "bad_request", 20001 -> "auth", 30001 -> "rate_limited", 其他非 0 -> "server"
+        JSON 里 Code: 10001 -> "bad_request", 20001 -> "auth", 30001/30002/30003 -> "rate_limited", 其他非 0 -> "server"
+            30001 为频率限制，30002 为额外额度耗尽，30003 为风控拒绝。
         直答 JSON 里有 error 对象: code 含 "auth"/"key"/"permission" -> "auth"; "rate" -> "rate_limited";
             type == "invalid_request_error" 或 code 含 "not_found"/"missing" -> "bad_request"; 其他 -> "server"
 
-    缓存: 成功结果按 (接口, query, count 或 model) 缓存 cache_ttl 秒（用注入的 clock 判断过期）; 失败不缓存。线程安全。
+    缓存: 成功结果按 (接口, query, option) 缓存。问题发现使用 discovery_ttl，其他结果接口使用 cache_ttl。
+        用注入的 clock 判断过期，失败不缓存，线程安全。
+
+    每日上限: 每个客户端实例按北京时间自然日共用 discovery_daily_cap 次问题发现请求，默认 80 次。
+        仅调用 transport 的请求计数，包括请求失败。日期按 int((clock() + 8*3600) // 86400) 计算，
+        计数线程安全。当日已达本地上限时按 rate_limited 处理，可用快照兜底。
 
     快照（现场断网兜底, 只存公开内容）：
-        给了 snapshot_path 时, 每次 search/answer 成功都把结果写进这个 JSON 文件, 键是 "接口|query|count或model",
+        给了 snapshot_path 时，结果接口成功后写入 JSON 文件。键是 "接口|query|option"：
+        搜索使用 count，带 since 的知乎搜索使用 <count>/since:<since>，直答使用 model。
+        新接口的键为 hot_list||<limit>、question_recommendations|<query>|<count>、
+        question_answers|<规范链接>|<limit>。
         值含 fetched_at 和结果内容; 写入要原子（先写临时文件再 os.replace）, 线程安全。
         之后同一个键请求失败（timeout / network / server / rate_limited / disabled）时, 如果快照里有,
         返回 ok=True, source="snapshot", 内容与 fetched_at 取自快照, error 仍记录这次失败的原因。
         auth 和 bad_request 不走快照（那是配置问题, 要让人看见）。
+        旧快照缺少新增条目字段时使用默认值，条目字段类型错误时丢弃该快照结果。
         快照文件不存在或损坏时当作空快照, 不抛异常。
 
     secret 不能出现在 repr(client)、repr(result)、任何 IntelResult 字段、快照文件里。
@@ -92,6 +125,7 @@
 import json
 import math
 import os
+import re
 import tempfile
 import threading
 import time
@@ -114,7 +148,19 @@ _HTTP_ERRORS = {
     422: "bad_request",
     429: "rate_limited",
 }
-_API_ERRORS = {10001: "bad_request", 20001: "auth", 30001: "rate_limited"}
+_API_ERRORS = {
+    10001: "bad_request",
+    20001: "auth",
+    30001: "rate_limited",
+    30002: "rate_limited",
+    30003: "rate_limited",
+}
+_LIST_ITEM_TYPES = {
+    "hot_list": "hot",
+    "question_recommendations": "question",
+    "question_answers": "answer",
+}
+_DISCOVERY_ENDPOINTS = {"question_recommendations", "question_answers"}
 _SNAPSHOT_ERRORS = {"timeout", "network", "server", "rate_limited", "disabled"}
 _SNAPSHOT_LOCK = threading.Lock()
 
@@ -157,6 +203,10 @@ class IntelItem:
     comments: int
     authority: str
     content_type: str
+    edited_at: int = 0
+    badge: str = ""
+    body: str = ""
+    question_url: str = ""
 
 
 @dataclass
@@ -202,6 +252,14 @@ def _count(value):
     return 0
 
 
+def _edit_time(value):
+    if type(value) is int:
+        return max(value, 0)
+    if isinstance(value, str) and value.isdecimal():
+        return _count(value)
+    return 0
+
+
 def _check_answer_error(error):
     if not isinstance(error, dict):
         return
@@ -219,7 +277,8 @@ def _check_answer_error(error):
 class ZhihuClient:
     def __init__(self, secret: str | None = None, base: str = "https://developer.zhihu.com",
                  timeout: float = 4.0, transport=None, clock=time.time,
-                 cache_ttl: float = 600.0, snapshot_path: str | None = None):
+                 cache_ttl: float = 600.0, snapshot_path: str | None = None,
+                 discovery_ttl: float = 86400.0, discovery_daily_cap: int = 80):
         self._secret = os.environ.get("ZHIHU_ACCESS_SECRET", "") if secret is None else secret
         self._base = base
         self._timeout = timeout
@@ -229,6 +288,9 @@ class ZhihuClient:
         self._cache = {}
         self._cache_lock = threading.Lock()
         self._snapshot_path = snapshot_path
+        self._discovery_ttl = discovery_ttl
+        self._discovery_cap = discovery_daily_cap
+        self._discovery_calls = {}
 
     def __repr__(self):
         return f"ZhihuClient(enabled={self.enabled()})"
@@ -236,7 +298,7 @@ class ZhihuClient:
     def enabled(self) -> bool:
         return bool(self._secret)
 
-    def search(self, query: str, count: int = 5, source: str = "zhihu") -> IntelResult:
+    def search(self, query: str, count: int = 5, source: str = "zhihu", since: int | None = None) -> IntelResult:
         query = self._public_text(query).strip()[:100]
         if source == "zhihu":
             endpoint, max_count = "zhihu_search", 10
@@ -248,11 +310,47 @@ class ZhihuClient:
         if not query or not isinstance(count, int) or isinstance(count, bool):
             return IntelResult(False, endpoint, error="bad_request", query=query)
         count = min(max(count, 1), max_count)
+        option = count
+        params = {"Query": query, "Count": count}
+        try:
+            if since is not None:
+                if source != "zhihu" or not isinstance(since, int) or isinstance(since, bool) or since < 0:
+                    return IntelResult(False, endpoint, error="bad_request", query=query)
+                params["SortBy"] = f"EditTime:none:({since},)"
+                option = f"{count}/since:{since}"
+            encoded = urllib.parse.urlencode(params)
+        except ValueError:
+            return IntelResult(False, endpoint, error="bad_request", query=query)
+        return self._lookup((endpoint, query, option), "GET", f"/api/v1/content/{endpoint}?{encoded}")
+
+    def hot_list(self, limit: int = 30) -> IntelResult:
+        endpoint = "hot_list"
+        if not isinstance(limit, int) or isinstance(limit, bool):
+            return IntelResult(False, endpoint, error="bad_request")
+        limit = min(max(limit, 1), 30)
+        params = urllib.parse.urlencode({"Limit": limit})
+        return self._lookup((endpoint, "", limit), "GET", f"/api/v1/content/{endpoint}?{params}")
+
+    def recommend_questions(self, query: str, count: int = 5) -> IntelResult:
+        endpoint = "question_recommendations"
+        query = self._public_text(query).strip()[:100]
+        if not query or not isinstance(count, int) or isinstance(count, bool):
+            return IntelResult(False, endpoint, error="bad_request", query=query)
+        count = min(max(count, 1), 20)
         try:
             params = urllib.parse.urlencode({"Query": query, "Count": count})
         except UnicodeError:
             return IntelResult(False, endpoint, error="bad_request", query=query)
-        return self._lookup((endpoint, query, count), "GET", f"/api/v1/content/{endpoint}?{params}")
+        return self._lookup((endpoint, query, count), "GET", f"/api/v1/user/{endpoint}?{params}")
+
+    def question_answers(self, question_url: str, limit: int = 10) -> IntelResult:
+        endpoint = "question_answers"
+        query = self._question_url(question_url)
+        if not query or not isinstance(limit, int) or isinstance(limit, bool):
+            return IntelResult(False, endpoint, error="bad_request", query=query)
+        limit = min(max(limit, 1), 20)
+        params = urllib.parse.urlencode({"QuestionUrl": query, "Offset": 0, "Limit": limit})
+        return self._lookup((endpoint, query, limit), "GET", f"/api/v1/content/{endpoint}?{params}")
 
     def answer(self, question: str, model: str = "zhida-fast-1p5") -> IntelResult:
         question = self._public_text(question).strip()[:300]
@@ -287,13 +385,32 @@ class ZhihuClient:
     def _public_text(self, value):
         return value if isinstance(value, str) and not self._has_secret(value) else ""
 
-    def _request(self, method, path, body, now):
+    def _question_url(self, value):
+        try:
+            url = urllib.parse.urlsplit(self._public_text(value))
+        except ValueError:
+            return ""
+        if url.scheme not in ("http", "https") or url.hostname not in ("zhihu.com", "www.zhihu.com"):
+            return ""
+        match = re.match(r"/question/([0-9]+)(?:/|$)", url.path)
+        if match is None:
+            return ""
+        return self._public_text(f"https://www.zhihu.com/question/{match[1]}")
+
+    def _request(self, method, path, body, now, *, discovery=False):
         headers = {
             "Authorization": f"Bearer {self._secret}",
             "X-Request-Timestamp": str(int(now)),
             "Content-Type": "application/json",
         }
         url = self._base.rstrip("/") + path
+        if discovery:
+            day = int((now + 8 * 3600) // 86400)
+            with self._cache_lock:
+                calls = self._discovery_calls.get(day, 0)
+                if calls >= self._discovery_cap:
+                    raise _RequestFailure("rate_limited")
+                self._discovery_calls[day] = calls + 1
         status, raw = self._transport(method, url, headers, body, self._timeout)
         if not isinstance(status, int):
             raise _RequestFailure("bad_response")
@@ -316,22 +433,24 @@ class ZhihuClient:
 
     def _lookup(self, key, method, path, body=None):
         endpoint, query, _ = key
+        discovery = endpoint in _DISCOVERY_ENDPOINTS
+        ttl = self._discovery_ttl if discovery else self._cache_ttl
         try:
             if not self.enabled():
                 raise _RequestFailure("disabled")
             now = self._clock()
             with self._cache_lock:
                 cached = self._cache.get(key)
-                if cached is not None and now - cached.fetched_at >= self._cache_ttl:
+                if cached is not None and now - cached.fetched_at >= ttl:
                     del self._cache[key]
                     cached = None
 
             if cached is not None:
                 result = deepcopy(cached)
             else:
-                payload = self._request(method, path, body, now)
+                payload = self._request(method, path, body, now, discovery=discovery)
                 result = self._parse_result(endpoint, query, payload)
-                if self._cache_ttl > 0:
+                if ttl > 0:
                     with self._cache_lock:
                         self._cache[key] = deepcopy(result)
         except Exception as error:
@@ -366,7 +485,11 @@ class ZhihuClient:
                 raw_items = payload["Data"]["Items"]
                 if not isinstance(raw_items, list) or not all(isinstance(item, dict) for item in raw_items):
                     raise _RequestFailure("bad_response")
-                items = [self._parse_item(item) for item in raw_items]
+                content_type = _LIST_ITEM_TYPES.get(endpoint)
+                if content_type is None:
+                    items = [self._parse_item(item) for item in raw_items]
+                else:
+                    items = [self._parse_list_item(item, content_type, query) for item in raw_items]
                 answer = None
         except (KeyError, IndexError, TypeError):
             raise _RequestFailure("bad_response") from None
@@ -375,24 +498,57 @@ class ZhihuClient:
             raise _RequestFailure("network")
         return IntelResult(True, endpoint, items, answer, fetched_at=fetched_at, query=query)
 
-    def _parse_item(self, item):
+    def _plain_text(self, value):
         parser = _SnippetParser()
         try:
-            parser.feed(self._public_text(item.get("ContentText")))
+            parser.feed(self._public_text(value))
             parser.close()
         except AssertionError:
             # HTMLParser can reject malformed declarations.
             raise _RequestFailure("bad_response") from None
-        snippet = self._public_text(" ".join("".join(parser.parts).split()))
+        return self._public_text(" ".join("".join(parser.parts).split()))
+
+    def _parse_item(self, item):
+        text = self._plain_text(item.get("ContentText"))
+        try:
+            badge = self._plain_text(item.get("AuthorBadgeText"))
+        except _RequestFailure:
+            badge = ""
+        url = self._public_text(item.get("Url"))
+        edited_at = item.get("EditTime")
+        if isinstance(edited_at, str):
+            edited_at = self._public_text(edited_at)
         return IntelItem(
             title=self._public_text(item.get("Title")),
-            url=self._public_text(item.get("Url")),
+            url=url,
             author=self._public_text(item.get("AuthorName")),
-            snippet=self._public_text(_truncate(snippet, 160)),
+            snippet=self._public_text(_truncate(text, 160)),
             votes=_count(item.get("VoteUpCount")),
             comments=_count(item.get("CommentCount")),
             authority=self._public_text(item.get("AuthorityLevel")),
             content_type=self._public_text(item.get("ContentType")),
+            edited_at=_edit_time(edited_at),
+            badge=self._public_text(_truncate(badge, 40)),
+            body=self._public_text(_truncate(text, 600)),
+            question_url=self._question_url(url),
+        )
+
+    def _parse_list_item(self, item, content_type, query):
+        url = self._public_text(item.get("Url"))
+        title = "" if content_type == "answer" else self._public_text(item.get("Title"))
+        summary = "" if content_type == "question" else self._plain_text(item.get("Summary"))
+        question_url = query if content_type == "answer" else self._question_url(url)
+        return IntelItem(
+            title=title,
+            url=url,
+            author="",
+            snippet=self._public_text(_truncate(summary, 160)),
+            votes=0,
+            comments=0,
+            authority="",
+            content_type=self._public_text(content_type),
+            body=self._public_text(_truncate(summary, 600)),
+            question_url=question_url,
         )
 
     def _read_snapshots(self):
