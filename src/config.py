@@ -90,6 +90,10 @@ def demo_hash() -> str:
     return f"pbkdf2_sha256${_DEMO_ROUNDS}${_DEMO_SALT.encode().hex()}${_DEMO_HASH}"
 
 
+# 评委演示入口用的虚拟账号名（DEMO_OPEN=1 时才注册）。只发客户视角，内部接口进不去。
+DEMO_USER = "demo-visitor"
+
+
 def _int(name: str, default: int, minimum: int = 1) -> int:
     raw = os.environ.get(name, "")
     try:
@@ -139,6 +143,15 @@ class Config:
         self.captcha_ip_limit = _int("CAPTCHA_IP_LIMIT", 20)
         # 前面有自己配的反向代理（nginx 会覆盖写 X-Real-IP）时才打开; 否则客户端能伪造 IP 绕过限流
         self.trust_proxy = os.environ.get("TRUST_PROXY", "").strip().lower() in ("1", "true", "yes")
+        # 评委演示入口: 开了以后 /api/demo-login 能直接发一个只读的客户视角会话,
+        # 评委点开链接就能用, 不用找账号、不用拖拼图。只发 customer 角色, 内部接口依旧进不去。
+        # 比赛窗口开着, 结束后关掉即可（关掉后 demo-login 直接 403）。
+        self.demo_open = os.environ.get("DEMO_OPEN", "").strip().lower() in ("1", "true", "yes")
+        if self.demo_open:
+            # 账号表里必须有这一条, 否则会话校验会把它当成"账号被删"直接吊销。
+            # 用内置演示哈希: 权限和演示入口本身一样（客户视角）, 多开一个登录口不引入新权限。
+            self.users.setdefault(DEMO_USER, {"role": "customer", "tier": "demo",
+                                              "hash": demo_hash(), "max_sessions": 200})
 
     def _load_users(self) -> dict:
         users = {self.admin_user: {"role": "internal", "tier": "standard", "hash": self.password_hash,
@@ -188,6 +201,7 @@ class Config:
             "login_max_fail": self.login_max_fail,
             "login_lock_min": self.login_lock_min,
             "captcha_ttl": self.captcha_ttl,
+            "demo_open": self.demo_open,
         }
 
 

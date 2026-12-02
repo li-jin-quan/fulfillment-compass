@@ -159,7 +159,10 @@ class Snapshot:
             out += [p.get("carrier", ""), p.get("internal_note", ""), p.get("internal_id", "")]
         for r in self.rules:
             out.append(r.get("internal_note", ""))
-        return [s for s in out if s and len(s) >= 4]
+        # 下限只能到 2: 承运商真名里 UPS / DHL / SF / EMS 都是 2-3 个字,
+        # 以前写 >=4 会把它们静默丢掉, 私有库一加短名这条机密就绕过整个出站口。
+        # 误判方向是"多拦一次"（出站口会挡下并留痕）, 比漏发一次安全。
+        return [s for s in out if s and len(s) >= 2]
 
     def secret_numbers(self) -> list:
         nums = []

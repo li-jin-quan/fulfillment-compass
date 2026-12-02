@@ -14,15 +14,61 @@ import re
 from src.agents import customs_agent
 from . import tools
 
-_MONEY = re.compile(
-    r"(US\$|\$|USD|RMB|CNY|¥|￥|€)\s?\d[\d,]*(?:\.\d+)?\s?(万|k|K|w|W)?"
-    r"|\d[\d,]*(?:\.\d+)?\s?(万|k|K|w|W)?\s?(美元|美金|USD|usd|元|人民币|欧元|EUR)")
+# 金额剔除（文档承诺"金额一律剔除"，所以这里必须真的兜住）：
+#   1) 币种符号在前　　$5,000 / ¥300 / €1.2万
+#   2) 数字 + 币种后缀　8500元 / 1.2万美元 / 33.17 美元
+#   3) 中文数字 + 币种　一千二百美元 / 三千块 / 两万元
+#   4) 数字 + 万亿k　　1.2万 / 15k
+#   5) 裸大数　　　　　报价 8500 / 成本 3000
+# 反面（不是钱，别误删）：件数、重量、体积、时效、型号、HS 码、日期。
+_TOKEN = "（金额见卡片）"
+_NOT_MONEY_TAIL = re.compile(
+    r"^\s*(?:件|个|箱|台|套|只|条|张|票|批|天|小时|分钟|人|次|单|kg|KG|公斤|千克|吨|"
+    r"米|寸|英寸|码|号|期|年|月|日|周|折|%|‰|mAh|Ah|MB|GB|m³|"
+    r"PCS|pcs|CTN|ctn|CTNS|SET|set|SETS|PLT|plt|PALLET)")
+_NOT_MONEY_HEAD = re.compile(r"(?:HS|hs|编码|型号|单号|货号|规格|税号)\s?$")
+
+_MONEY_SYM = re.compile(
+    r"(?:US\$|HK\$|RMB|CNY|USD|EUR|\$|¥|￥|€|£)\s?\d[\d,]*(?:\.\d+)?\s?(?:亿|万|k|K|w|W)?")
+_MONEY_WORD = re.compile(
+    r"\d[\d,]*(?:\.\d+)?\s?(?:亿|万|k|K|w|W)?\s?"
+    r"(?:美元|美金|元|块钱|块|人民币|欧元|港元|USD|RMB|CNY|EUR|usd|rmb|cny|eur)")
+_MONEY_CN = re.compile(
+    r"[零一二两三四五六七八九十百千万亿点]{1,9}\s?(?:万美元|美元|美金|万元|元|块钱|块|欧元|港元)")
+_MONEY_CN_UNIT = re.compile(r"[一二两三四五六七八九][百千万亿](?![件个箱台套只条张票批天时人米吨])")
+_MONEY_UNIT = re.compile(r"\d[\d,]*(?:\.\d+)?\s?(?:亿|万|[kKwW])(?![\dA-Za-z])")
+_MONEY_BARE = re.compile(
+    r"(?<![\d.,])(?<![A-Za-z])(?:\d{1,3}(?:,\d{3})+|\d{3,})(?:\.\d+)?(?![\d.,])")
 _CTRL = re.compile(r"[\x00-\x1f\x7f]")
+
+
+def _is_money(s: str, start: int, end: int) -> bool:
+    """裸数字要看前后文：1000件不是钱, 报价 8500 是钱, 2026-12-07 是日期。"""
+    after = s[end:end + 8]
+    before = s[max(0, start - 6):start]
+    if _NOT_MONEY_TAIL.match(after):
+        return False
+    if _NOT_MONEY_HEAD.search(before):
+        return False
+    if re.match(r"^[-/.]\d", after) or re.search(r"\d[-/.]$", before):
+        return False
+    return True
+
+
+def _strip_money(s: str) -> str:
+    """先删确定是钱的（符号/币种后缀），再删需要看前后文的（裸数字）。"""
+    s = _MONEY_SYM.sub(_TOKEN, s)
+    s = _MONEY_WORD.sub(_TOKEN, s)
+    s = _MONEY_CN.sub(_TOKEN, s)
+    s = _MONEY_CN_UNIT.sub(_TOKEN, s)
+    s = _MONEY_UNIT.sub(lambda m: _TOKEN if _is_money(s, m.start(), m.end()) else m.group(0), s)
+    s = _MONEY_BARE.sub(lambda m: _TOKEN if _is_money(s, m.start(), m.end()) else m.group(0), s)
+    return s
 
 
 def clean_text(s, limit: int = 80) -> str:
     s = _CTRL.sub(" ", str(s or ""))
-    s = _MONEY.sub("（金额见卡片）", s)
+    s = _strip_money(s)
     s = re.sub(r"\s+", " ", s).strip()
     return s[:limit]
 

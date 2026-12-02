@@ -257,12 +257,16 @@ try:
     check("不能序列化抛 TypeError", False)
 except TypeError:
     check("不能序列化抛 TypeError", True)
+# 契约变更: 下限从 4 降到 2 —— UPS / DHL / SF 这种 2-3 字承运商名必须能拦住
 g3 = egress.EgressGate(secrets=["", "ab"])
 try:
     g3.check("ab cd", "llm", "x")
-    check("短 secret 忽略", True)
+    check("2 字 secret 必须拦住（UPS/DHL 那一类）", False)
 except egress.EgressBlocked:
-    check("短 secret 忽略", False)
+    check("2 字 secret 必须拦住（UPS/DHL 那一类）", True)
+g4 = egress.EgressGate(secrets=["", "z"])
+o4, _ = g4.check("z 出现在这里", "llm", "x")
+check("1 字 secret 仍忽略（太容易误伤）", o4 == "z 出现在这里", o4)
 
 # ---------------------------------------------------------------- 注入
 print("[10] 注入识别")

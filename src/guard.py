@@ -49,6 +49,31 @@ def need_captcha():
     return True
 
 
+DEMO_USER = config.DEMO_USER
+
+
+def demo_login(ip: str = "") -> tuple:
+    """评委演示入口: 只发客户视角会话, 不走密码也不走拼图。
+
+    返回 (token, 错误提示)。DEMO_OPEN 没开时一律拒绝, 免得线上一直敞着。
+    所有评委共用 demo-visitor 这个用户名, 所以 max_sessions 放大到 200,
+    免得三个评委同时点进来互相把对方踢下线。
+    角色固定 customer: 内部接口(规则、审计、统计)照样 403。
+    """
+    if not CFG.demo_open:
+        return None, "演示入口没有开启"
+    ip = ip or "unknown"
+    ok, msg = allow_request(ip)
+    if not ok:
+        return None, msg
+    account = CFG.users.get(DEMO_USER) or {}
+    token = session.issue(DEMO_USER, ip=ip, cfg=CFG, role="customer",
+                          tier="demo", max_sessions=200,
+                          cred=cred_fingerprint(account.get("hash", "")))
+    audit.log("login", result="ok", ip=ip, user=DEMO_USER, reason="demo_entry")
+    return token, ""
+
+
 def password_ok(given: str) -> bool:
     return config.verify_password(given, CFG.password_hash)
 

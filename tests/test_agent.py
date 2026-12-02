@@ -749,6 +749,61 @@ else:
     private_store.reset_overlay()
     check("未登录 401", client.post("/api/agent/run", json={"text": "x"}).status_code == 401)
 
+# ============ 金额剔除 & 机密清单下限（这两处曾经漏过，留成回归） ============
+print("\n[19] 金额剔除边界 · 中文数字 / 裸大数 / 数量不误删")
+from src.agent import policy as _policy
+
+_BAN = "金额见卡片"
+_MONEY_CASES = [
+    "物流成本约1.2万，建议改分批",
+    "运费大概一千二百美元",
+    "比最低价高300，建议走慢线",
+    "合计 8,500 元",
+    "USD 8500 有点贵",
+    "报价 8500，超出预算",
+    "头程 ¥3000 左右",
+    "分摊下来一票两万，别走空运",
+    "返点 33.17 元要扣掉",
+]
+for _c in _MONEY_CASES:
+    _out = _policy.clean_text(_c)
+    check(f"金额剔除: {_c[:14]}", _BAN in _out, _out)
+
+_KEEP_CASES = [
+    "1000件蓝牙耳机 200kg 加急 发美国",
+    "HS 8518.30.0000",
+    "UN38.3",
+    "2000 PCS 分两批",
+    "260 kg 走海运",
+    "20000mAh 电池",
+    "TWS-X1 型号",
+    "3天到港",
+    "2026-12-07 截止",
+    "18 个工具由模型调度",
+    "120箱 每箱 50 件",
+    "时效 5-7 天",
+]
+for _c in _KEEP_CASES:
+    _out = _policy.clean_text(_c)
+    check(f"数量不误删: {_c[:14]}", _BAN not in _out, _out)
+
+print("\n[20] 2-3 字承运商名不能被机密清单过滤掉")
+import inspect as _inspect
+
+import src.knowledge.private_store as _ps
+from src.privacy import egress as _egress
+
+_src = _inspect.getsource(_ps.Snapshot.secret_strings).replace(" ", "")
+check("secret_strings 的过滤下限已降到 2", "len(s)>=2" in _src, _src[-60:])
+# 下限真的生效的话，2-3 字的短名会进清单并挡住出站
+_g = _egress.EgressGate(secrets=["UPS"], numeric_secrets=[])
+_blocked = False
+try:
+    _g.check({"note": "走 UPS 出这票"}, "llm", "short-carrier")
+except egress.EgressBlocked:
+    _blocked = True
+check("短承运商名在出站口被拦下", _blocked)
+
 print()
 print(f"通过 {len(PASSED)} / 失败 {len(FAILED)}")
 if FAILED:

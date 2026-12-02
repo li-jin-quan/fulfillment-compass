@@ -22,7 +22,8 @@
     class EgressGate:
         def __init__(self, secrets=(), numeric_secrets=(), allow_kinds=()):
             secrets:          绝不能出站的字符串（金丝雀串、私有渠道真名、规则内部备注…）。
-                              大小写不敏感的子串匹配; 空串和长度 < 4 的忽略。
+                              大小写不敏感的子串匹配; 空串和长度 < 2 的忽略
+                              （UPS / DHL / SF 这类 2-3 字承运商名必须能拦住）。
             numeric_secrets:  绝不能出站的数值（底价、返点率…）。在序列化后的文本里找独立数字
                               （前后不紧挨数字或小数点）, 按数值相等判断: 33.17 命中 "33.17"、"33.170"、"33.17%",
                               不命中 "133.17"、"33.175"、"3317"。
@@ -94,7 +95,7 @@ class EgressGate:
     def __init__(self, secrets=(), numeric_secrets=(), allow_kinds=()):
         self._secrets = set()
         for secret in secrets:
-            if isinstance(secret, str) and len(secret) >= 4:
+            if isinstance(secret, str) and len(secret) >= 2:
                 self._secrets.add(secret.casefold())
                 self._secrets.add(json.dumps(secret, ensure_ascii=False)[1:-1].casefold())
         self._numeric_secrets = {

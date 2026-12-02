@@ -27,6 +27,8 @@ export ZHIHU_ACCESS_SECRET=...           # developer.zhihu.com 个人中心新�
 
 账号：demo 模式下只有内置的 `admin`；评委测试账号（内部 / 客户两种角色）用 `USERS_JSON` 配置，见 `.env.example`。公网部署见 `docs/PRODUCTION.md`。
 
+给评委看：设 `DEMO_OPEN=1` 后登录页会多一个「评委演示 · 免登录直接体验」，或在链接后加 `?demo=1` 直接进（客户视角，内部接口仍 403）。详见 `docs/DEMO.md`。
+
 命令行：
 
 ```bash

@@ -298,6 +298,7 @@ else:
             return {
                 "need_login": guard.need_login(),
                 "need_captcha": guard.need_captcha(),
+                "demo_open": CFG.demo_open,
                 "engine": "AI 在线" if online else "本地规划",
                 "llm_online": online,
                 "llm_model": llm_client.model_name() if online else "",
@@ -335,6 +336,17 @@ else:
             info = guard.session_info(token) or {}
             return {"token": token, "expires_in": guard.SESSION_TTL,
                     "user": info.get("user"), "role": info.get("role"), "tier": info.get("tier")}
+
+        @app.post("/api/demo-login")
+        def api_demo_login(request: Request):
+            """评委演示入口: 免账号、免拼图, 只发客户视角会话。DEMO_OPEN 一关就自动失效。"""
+            token, err = guard.demo_login(client_ip(request))
+            if not token:
+                audit.log("login", result="fail", ip=client_ip(request), user=guard.DEMO_USER,
+                          reason="demo_denied", request_id=request.state.request_id)
+                return JSONResponse({"detail": err}, status_code=403)
+            return {"token": token, "expires_in": guard.SESSION_TTL,
+                    "user": guard.DEMO_USER, "role": "customer", "tier": "demo"}
 
         @app.get("/api/me")
         def api_me(request: Request, x_session: str = Header(default="")):
