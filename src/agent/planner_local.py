@@ -60,6 +60,11 @@ def _split_ok(ctx, sp) -> bool:
     return (not budget or sp["cost_usd"] <= budget) and (not value or sp["cost_usd"] <= value)
 
 
+def _sl(ctx, priority: str) -> dict:
+    """筛渠道的参数; 模型之前给过时效上限的, 本地接手时照样守住。"""
+    return {"priority": priority, **({"max_days": ctx.max_days} if ctx.max_days else {})}
+
+
 def next_action(ctx, intel_available: bool = True):
     p = ctx.profile
 
@@ -84,10 +89,10 @@ def next_action(ctx, intel_available: bool = True):
     # 3. 按默认优先级筛渠道, 看第一名的到岸成本
     first = ctx.latest_shortlist()
     if first is None:
-        return "shortlist_channels", {"priority": default_priority(p)}
+        return "shortlist_channels", _sl(ctx, default_priority(p))
     if not first["refs"]:
         if not ctx.latest_shortlist("balanced") and first["priority"] != "balanced":
-            return "shortlist_channels", {"priority": "balanced"}
+            return "shortlist_channels", _sl(ctx, "balanced")
         return None
     top = ctx.shortlists[0]["refs"][0] if ctx.shortlists[0]["refs"] else first["refs"][0]
     if top not in ctx.landed:
@@ -96,7 +101,7 @@ def next_action(ctx, intel_available: bool = True):
     # 4. 告警 -> 重新规划: 按成本优先再筛一遍, 看最便宜的
     alerts = _alerts_of(ctx, top)
     if alerts and ctx.latest_shortlist("cost") is None:
-        return "shortlist_channels", {"priority": "cost"}
+        return "shortlist_channels", _sl(ctx, "cost")
     cheap = _cheapest_ref(ctx)
     if alerts and cheap and cheap not in ctx.landed:
         return "estimate_landed_cost", {"ref": cheap}
@@ -157,8 +162,8 @@ def decide(ctx) -> dict:
             if sea_days and sp["fast_share"] > base_share(p):
                 lab = next((x["label"] for x in (ctx.community or {}).get("adopted", [])
                             if (x["effect"].get("add_days") or {}).get("海运专线")), "海运段有风险")
-                reasons.append(f"知乎社区共识「{lab}」: 首批快线比例从 {int(base_share(p) * 100)}% "
-                               f"提到 {int(sp['fast_share'] * 100)}%, 仍在预算内")
+                reasons.append(f"知乎上多人印证近期{lab}: 首批快线从 {int(base_share(p) * 100)}% "
+                               f"提到 {int(sp['fast_share'] * 100)}%, 多花一点运费换更稳的上架时间, 仍在预算内")
         elif cheap and cheap != top:
             choice = cheap
             reasons.append(f"第一选择{'超出运费预算' if budget and ctx.scored[top]['cost_usd'] > budget else '运费过高'}, "
@@ -178,7 +183,7 @@ def decide(ctx) -> dict:
     for h in ctx.hits_by.get(ctx.scored[choice]["id"], []) if choice else []:
         risks.append(f"{h.id} {h.public_message}")
     for x in (ctx.community or {}).get("adopted", [])[:2]:
-        risks.append(f"知乎社区共识（{x['n']} 个来源）: {x['label']}")
+        risks.append(f"{x['label']}（知乎 {x['n']} 个来源印证）")
     actions = []
     if ctx.compliance and ctx.compliance.get("certs"):
         actions.append("出运前备齐: " + "、".join(ctx.compliance["certs"][:4]))

@@ -168,9 +168,11 @@ def _compare(ctx):
     base = planner_local.base_share(ctx.profile)
     if sp["fast_share"] <= base or sp["fast_ref"] not in ctx.scored or sp["slow_ref"] not in ctx.scored:
         return None
+    with_cost = tools.split_cost(ctx, sp["fast_ref"], sp["slow_ref"], sp["fast_share"])
+    budget = ctx.profile.get("freight_budget_usd")
     return {"without": {"fast_share": base, "freight_usd": tools.split_cost(ctx, sp["fast_ref"], sp["slow_ref"], base)},
-            "with": {"fast_share": sp["fast_share"],
-                     "freight_usd": tools.split_cost(ctx, sp["fast_ref"], sp["slow_ref"], sp["fast_share"])},
+            "with": {"fast_share": sp["fast_share"], "freight_usd": with_cost},
+            "budget_ok": bool(budget) and with_cost <= budget,
             "fast": ctx.scored[sp["fast_ref"]]["id"], "slow": ctx.scored[sp["slow_ref"]]["id"],
             "by": next((x["label"] for x in (ctx.community or {}).get("adopted", [])
                         if (x["effect"].get("add_days") or {}).get("海运专线")), "")}

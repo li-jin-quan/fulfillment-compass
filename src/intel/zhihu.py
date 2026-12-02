@@ -60,7 +60,7 @@
         def __init__(self, secret: str | None = None, base: str = "https://developer.zhihu.com",
                      timeout: float = 4.0, transport=None, clock=time.time,
                      cache_ttl: float = 600.0, snapshot_path: str | None = None,
-                     discovery_ttl: float = 86400.0, discovery_daily_cap: int = 80):
+                     discovery_ttl: float = 86400.0, discovery_daily_cap: int = 80, discovery_reserve: int = 20):
             secret 为 None 时读环境变量 ZHIHU_ACCESS_SECRET; 空串视为未配置。
         def enabled(self) -> bool
         def search(self, query: str, count: int = 5, source: str = "zhihu", since: int | None = None) -> IntelResult
@@ -104,13 +104,18 @@
     缓存: 成功结果按 (接口, query, option) 缓存。问题发现使用 discovery_ttl，其他结果接口使用 cache_ttl。
         用注入的 clock 判断过期，失败不缓存，线程安全。
 
+    链接: 条目的 Url 只认 zhihu.com / www.zhihu.com / zhuanlan.zhihu.com, 统一成 https、去掉查询参数和锚点
+        （跟踪参数不同的同一回答算同一个链接）; 别的主机、别的协议一律置空。
+
     每日上限: 每个客户端实例按北京时间自然日共用 discovery_daily_cap 次问题发现请求，默认 80 次。
+        其中 min(discovery_reserve, 上限的 1/4) 次（默认 20）只留给问题推荐（用户点"生成经验帖"时用）, 自动读回答用不到。
         仅调用 transport 的请求计数，包括请求失败。日期按 int((clock() + 8*3600) // 86400) 计算，
         计数线程安全。当日已达本地上限时按 rate_limited 处理，可用快照兜底。
 
     快照（现场断网兜底, 只存公开内容）：
         给了 snapshot_path 时，结果接口成功后写入 JSON 文件。键是 "接口|query|option"：
-        搜索使用 count，带 since 的知乎搜索使用 <count>/since:<since>，直答使用 model。
+        搜索使用 count，带 since 的知乎搜索使用 <count>/within:<N>d（N = 起点距现在的天数, 四舍五入）,
+        这样同一天里预热的快照和缓存在下一秒仍能命中; 请求本身仍按精确的 since 过滤。直答使用 model。
         新接口的键为 hot_list||<limit>、question_recommendations|<query>|<count>、
         question_answers|<规范链接>|<limit>。
         值含 fetched_at 和结果内容; 写入要原子（先写临时文件再 os.replace）, 线程安全。
@@ -161,6 +166,7 @@ _LIST_ITEM_TYPES = {
     "question_answers": "answer",
 }
 _DISCOVERY_ENDPOINTS = {"question_recommendations", "question_answers"}
+_ZHIHU_HOSTS = {"zhihu.com", "www.zhihu.com", "zhuanlan.zhihu.com"}
 _SNAPSHOT_ERRORS = {"timeout", "network", "server", "rate_limited", "disabled"}
 _SNAPSHOT_LOCK = threading.Lock()
 
@@ -278,7 +284,7 @@ class ZhihuClient:
     def __init__(self, secret: str | None = None, base: str = "https://developer.zhihu.com",
                  timeout: float = 4.0, transport=None, clock=time.time,
                  cache_ttl: float = 600.0, snapshot_path: str | None = None,
-                 discovery_ttl: float = 86400.0, discovery_daily_cap: int = 80):
+                 discovery_ttl: float = 86400.0, discovery_daily_cap: int = 80, discovery_reserve: int = 20):
         self._secret = os.environ.get("ZHIHU_ACCESS_SECRET", "") if secret is None else secret
         self._base = base
         self._timeout = timeout
@@ -290,6 +296,7 @@ class ZhihuClient:
         self._snapshot_path = snapshot_path
         self._discovery_ttl = discovery_ttl
         self._discovery_cap = discovery_daily_cap
+        self._discovery_reserve = discovery_reserve
         self._discovery_calls = {}
 
     def __repr__(self):
@@ -317,7 +324,8 @@ class ZhihuClient:
                 if source != "zhihu" or not isinstance(since, int) or isinstance(since, bool) or since < 0:
                     return IntelResult(False, endpoint, error="bad_request", query=query)
                 params["SortBy"] = f"EditTime:none:({since},)"
-                option = f"{count}/since:{since}"
+                days = max(0, round((float(self._clock()) - since) / 86400))
+                option = f"{count}/within:{days}d"
             encoded = urllib.parse.urlencode(params)
         except ValueError:
             return IntelResult(False, endpoint, error="bad_request", query=query)
@@ -397,18 +405,31 @@ class ZhihuClient:
             return ""
         return self._public_text(f"https://www.zhihu.com/question/{match[1]}")
 
-    def _request(self, method, path, body, now, *, discovery=False):
+    def _canonical_url(self, value):
+        try:
+            url = urllib.parse.urlsplit(self._public_text(value))
+            port = url.port
+        except ValueError:
+            return ""
+        host = (url.hostname or "").lower()
+        if url.scheme not in ("http", "https") or host not in _ZHIHU_HOSTS or port not in (None, 80, 443) \
+                or url.username or url.password or not re.fullmatch(r"/[A-Za-z0-9/_\-]*", url.path or "/"):
+            return ""
+        host = "zhuanlan.zhihu.com" if host == "zhuanlan.zhihu.com" else "www.zhihu.com"
+        return self._public_text(f"https://{host}{url.path or '/'}")
+
+    def _request(self, method, path, body, now, *, discovery=None):
         headers = {
             "Authorization": f"Bearer {self._secret}",
             "X-Request-Timestamp": str(int(now)),
             "Content-Type": "application/json",
         }
         url = self._base.rstrip("/") + path
-        if discovery:
+        if discovery is not None:
             day = int((now + 8 * 3600) // 86400)
             with self._cache_lock:
                 calls = self._discovery_calls.get(day, 0)
-                if calls >= self._discovery_cap:
+                if calls >= discovery:
                     raise _RequestFailure("rate_limited")
                 self._discovery_calls[day] = calls + 1
         status, raw = self._transport(method, url, headers, body, self._timeout)
@@ -448,7 +469,11 @@ class ZhihuClient:
             if cached is not None:
                 result = deepcopy(cached)
             else:
-                payload = self._request(method, path, body, now, discovery=discovery)
+                limit = None
+                if discovery:
+                    reserve = min(self._discovery_reserve, self._discovery_cap // 4)
+                    limit = self._discovery_cap - (reserve if endpoint == "question_answers" else 0)
+                payload = self._request(method, path, body, now, discovery=limit)
                 result = self._parse_result(endpoint, query, payload)
                 if ttl > 0:
                     with self._cache_lock:
@@ -514,7 +539,7 @@ class ZhihuClient:
             badge = self._plain_text(item.get("AuthorBadgeText"))
         except _RequestFailure:
             badge = ""
-        url = self._public_text(item.get("Url"))
+        url = self._canonical_url(item.get("Url"))
         edited_at = item.get("EditTime")
         if isinstance(edited_at, str):
             edited_at = self._public_text(edited_at)
@@ -534,7 +559,7 @@ class ZhihuClient:
         )
 
     def _parse_list_item(self, item, content_type, query):
-        url = self._public_text(item.get("Url"))
+        url = self._canonical_url(item.get("Url"))
         title = "" if content_type == "answer" else self._public_text(item.get("Title"))
         summary = "" if content_type == "question" else self._plain_text(item.get("Summary"))
         question_url = query if content_type == "answer" else self._question_url(url)

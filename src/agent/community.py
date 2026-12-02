@@ -20,12 +20,17 @@ from src.privacy import egress, pii, safe_fields
 from . import render, tools
 
 ZHIDA_TTL = 86400
+ZHIDA_FORMAT = "请分点简要回答。"
 ZHIDA_DAILY_CAP = 60
 RADAR_TTL = 1800
 RADAR_RETRY = 300
+HOT_DAILY_CAP = 60            # 热榜官方每天 100 次; 正常 30 分钟一次用不到 50 次, 连续失败时也不超过这个数
+RADAR_QUERY = "出口 关税 清关 新规"
 _lock = threading.Lock()
+_radar_fetch = threading.Lock()   # 同一时刻只有一个请求去打知乎, 其他请求等它写完缓存
+_zhida_locks = {}                 # 每个直答问题一把锁: 同一问题并发时只打一次
 _zhida = {"cache": {}, "day": None, "calls": 0, "client": None}
-_radar = {"at": 0.0, "data": None}
+_radar = {"at": 0.0, "data": None, "day": None, "hot_calls": 0, "gate": egress.EgressGate()}
 
 # 雷达只看标题: 摘要里顺带提到"美元""人民币"的社会新闻不算。"贸易"要带上下文（贸易战 / 摩擦 / 壁垒…）。
 TRADE = re.compile(r"关税|海关|清关|出口|进口|外贸|跨境|出海|海运|空运|运价|集装箱|港口|码头|罢工|红海|苏伊士|巴拿马运河|"
@@ -53,17 +58,34 @@ def zhida_question(profile: dict) -> str:
     word = tools.SEARCH_WORD.get(profile.get("category"), "跨境货物")
     dest = profile.get("destination") if profile.get("destination") in tools.DEST_ENUM else "海外"
     battery = "（带电）" if profile.get("has_battery") else ""
-    return f"{word}{battery}从中国出口到{dest}，近半年在清关、查验、认证和物流时效上有哪些变化和常见的坑？请分点简要回答。"
+    return f"{word}{battery}从中国出口到{dest}，近半年在清关、查验、认证和物流时效上有哪些变化和常见的坑？{ZHIDA_FORMAT}"
+
+
+def _zhida_cached(q, now):
+    with _lock:
+        hit = _zhida["cache"].get(q)
+        if hit and now - hit["at"] < ZHIDA_TTL:
+            return {**hit["data"], "cached": True}
+    return None
 
 
 def zhida_for_run(ctx, client=None, now=None) -> dict:
     now = time.time() if now is None else now
     q = zhida_question(ctx.profile)
+    hit = _zhida_cached(q, now)
+    if hit:
+        return hit
     with _lock:
-        hit = _zhida["cache"].get(q)
-        if hit and now - hit["at"] < ZHIDA_TTL:
-            return {**hit["data"], "cached": True}
-    client = client or zhida_client()
+        qlock = _zhida_locks.setdefault(q, threading.Lock())
+    with qlock:
+        # 等锁期间别的请求可能已经问完了
+        hit = _zhida_cached(q, now)
+        if hit:
+            return hit
+        return _ask_zhida(ctx, q, client or zhida_client(), now)
+
+
+def _ask_zhida(ctx, q, client, now) -> dict:
     if client.enabled():
         with _lock:
             if _zhida["day"] != _day(now):
@@ -103,6 +125,20 @@ def _mode_by_name(ctx, name: str) -> str:
     return ""
 
 
+def _best_quote(sources: list):
+    """经验帖里引用哪一句: 署了名的个人优先, 其次是完整的一句话（不是从中间截出来的）, 再其次越短越好。"""
+    cands = [y for y in sources if y.get("quote") and y.get("quote") != y.get("title")]
+    if not cands:
+        return None
+
+    def score(y):
+        q = y["quote"]
+        whole = not q.startswith("…") and not q.endswith("…") and q[-1:] in "。！？!?；;"
+        return (y.get("commercial", False), not (y.get("author") and y["author"] != "知乎用户"), not whole,
+                len(q) > 60)
+    return min(cands, key=score)
+
+
 def _cut(s: str, n: int = 60) -> str:
     s = (s or "").strip().strip("…").strip()
     return s if len(s) <= n else s[:n].rstrip("，,、；;：: ") + "…"
@@ -113,7 +149,8 @@ def build_draft(ctx) -> dict:
     card = render.for_role(ctx.final, "customer")
     p = ctx.profile
     word = tools.SEARCH_WORD.get(p.get("category"), p.get("category") or "货")
-    dest = p.get("destination") or "海外"
+    # 目的地只认枚举值: 发票里的目的地栏可能是"美国 XX 西仓"这样带客户信息的自由文本
+    dest = p.get("destination") if p.get("destination") in tools.DEST_ENUM else "海外"
     month = time.strftime("%Y 年 %-m 月", time.localtime())
     tags = ("带电、" if p.get("has_battery") else "") + ("加急" if p.get("urgent") else "不急")
     title = f"{word}发{dest}（{tags}）：一票货的渠道拆分和清关准备（{month}）"
@@ -151,15 +188,14 @@ def build_draft(ctx) -> dict:
     if intel.get("adopted"):
         lines += ["", "三、参考了知乎上的这些经验"]
         for x in intel["adopted"][:4]:
-            src = next((y for y in x["sources"] if y.get("quote") and y.get("quote") != y.get("title")), None)
+            src = _best_quote(x["sources"])
             if src:
-                who = f"答主 {src['author']}" if src.get("author") and src["author"] != "知乎用户" else "一位答主"
+                who = f"答主 {src['author']}" if src.get("author") and src["author"] != "知乎用户" else "知乎回答"
                 lines.append(f"- {x['label']}：「{_cut(src['quote'])}」（{who}）")
             else:
                 lines.append(f"- {x['label']}")
-    # 只留社区经验带来的出运动作; "备齐资质"上面已经写了, "关检系统"是内部工具
-    acts = [a for a in (d.get("next_actions") or [])
-            if a and not a.startswith("出运前备齐") and "关检系统" not in a][:4]
+    # 出运动作只用术语库里写死的那几句（社区共识带来的）, 不用模型写的"下一步"自由文本
+    acts = list((ctx.community_effect or {}).get("actions") or [])[:4]
     if acts:
         lines += ["", "四、出运前要做的"]
         lines += [f"- {a}" for a in acts]
@@ -223,7 +259,7 @@ def share_draft(ctx, client=None) -> dict:
     try:
         safe, rec = ctx.gate.check(draft, "zhihu_public", "share_draft")
     except egress.EgressBlocked:
-        return {"blocked": True, "reason": "草稿里出现了机密（底价、返点、承运商或内部备注）, 已拦下, 不生成",
+        return {"blocked": True, "reason": "检测到内部机密（底价、返点、承运商或内部备注），已自动拦截",
                 "checks": [{"name": "机密", "ok": False}]}
     red = sum(rec.findings.values())
     found = pii.scan(text)
@@ -231,25 +267,70 @@ def share_draft(ctx, client=None) -> dict:
     checks.append({"name": "底价、返点、承运商、内部备注", "ok": True, "detail": "0 处"})
     checks.append({"name": "客户信息（公司、联系人、电话、邮箱、单号…）", "ok": not found and not red,
                    "detail": f"{len(found) + red} 处" + ("，已替换成占位符" if red else "")})
-    checks.append({"name": "精确货值、重量、数量、预算、金额", "ok": not leaks,
+    checks.append({"name": "精确金额和货量", "ok": not leaks,
                    "detail": "只写档位和百分比" if not leaks else "出现了：" + "、".join(leaks)})
     if leaks:
-        return {"blocked": True, "reason": "草稿里出现了精确数值, 不生成", "checks": checks}
+        return {"blocked": True, "reason": "检测到精确数值，为防泄露业务细节已自动拦截", "checks": checks}
     return {"blocked": False, "title": safe["title"], "body": safe["body"], "checks": checks,
             "questions": related_questions(ctx, client),
-            "note": "草稿只用了公开口径的信息, 发不发、怎么改由你决定; 系统不会替你在知乎发帖。"}
+            "note": "草稿不含客户信息和精确报价，怎么改、发不发全由你定，系统不会替你发帖。"}
 
 
 # ---------------------------------------------------------------- 热点雷达
-def radar(client=None, now=None) -> dict:
-    now = time.time() if now is None else now
+def radar_gate():
+    """雷达不属于任何一次运行: 它的出站（固定查询词, 不含任何客户信息）记在这个全站共用的出站口上。"""
+    return _radar["gate"]
+
+
+def _radar_cached(now):
     with _lock:
         d = _radar["data"]
         # 取到了缓存 30 分钟; 取不到也记 5 分钟, 免得每次打开首页都去撞限流、耗额度
         if d is not None and now - _radar["at"] < (RADAR_TTL if d["status"] != "unavailable" else RADAR_RETRY):
             return d
-    client = client or tools.zhihu_client()
-    hot = client.hot_list(limit=30)
+    return None
+
+
+def _radar_out(client, payload, kind) -> bool:
+    """真要联网时才过出站口、留记录; 记录只留最近 100 条。"""
+    if not client.enabled():
+        return True
+    g = radar_gate()
+    try:
+        g.check(payload, "zhihu", kind)
+        return True
+    except egress.EgressBlocked:
+        return False
+    finally:
+        del g.records[:-100]
+
+
+def radar(client=None, now=None) -> dict:
+    now = time.time() if now is None else now
+    d = _radar_cached(now)
+    if d is not None:
+        return d
+    with _radar_fetch:
+        d = _radar_cached(now)
+        if d is not None:
+            return d
+        return _fetch_radar(client or tools.zhihu_client(), now)
+
+
+def _fetch_radar(client, now) -> dict:
+    from src.intel import zhihu
+    with _lock:
+        if _radar["day"] != _day(now):
+            _radar["day"], _radar["hot_calls"] = _day(now), 0
+        capped = client.enabled() and _radar["hot_calls"] >= HOT_DAILY_CAP
+        if not capped and client.enabled():
+            _radar["hot_calls"] += 1
+    if capped:
+        hot = zhihu.IntelResult(False, "hot_list", [], error="capped")
+    elif not _radar_out(client, {"limit": 30}, "radar_hot"):
+        hot = zhihu.IntelResult(False, "hot_list", [], error="blocked")
+    else:
+        hot = client.hot_list(limit=30)
     data = {"status": "unavailable", "hot_total": 0, "hot": [], "chatter": [], "fetched_at": None}
     if hot.ok:
         data["status"] = "snapshot" if hot.source == "snapshot" else "ok"
@@ -263,11 +344,14 @@ def radar(client=None, now=None) -> dict:
             data["hot"].append({"rank": i + 1, "title": it.title, "url": it.url, "summary": it.snippet,
                                 "tags": tags, "destinations": dests})
     else:
-        data["reason"] = {"disabled": "未配置知乎开放平台密钥", "rate_limited": "热榜接口限流"}.get(hot.error, "热榜暂不可用")
+        data["reason"] = {"disabled": "未配置知乎开放平台密钥", "rate_limited": "热榜接口限流",
+                          "capped": "热榜今天的调用次数用完了"}.get(hot.error, "热榜暂不可用")
     if len(data["hot"]) < 2:
         from src.intel import signals
-        res = client.search("出口 关税 清关 新规", count=10, since=int(now) - 7 * 86400)
-        if res.ok:
+        res = None
+        if _radar_out(client, {"query": RADAR_QUERY, "since_days": 7}, "radar_search"):
+            res = client.search(RADAR_QUERY, count=10, since=int(now) - 7 * 86400)
+        if res is not None and res.ok:
             for it in res.items:
                 post = {"title": it.title, "body": it.body, "author": it.author, "badge": it.badge}
                 if signals.is_promo(post) or signals.is_commercial(post) or not it.url.startswith("https://"):
@@ -286,4 +370,5 @@ def reset():
     """测试用: 清掉模块级缓存。"""
     with _lock:
         _zhida.update({"cache": {}, "day": None, "calls": 0, "client": None})
-        _radar.update({"at": 0.0, "data": None})
+        _radar.update({"at": 0.0, "data": None, "day": None, "hot_calls": 0, "gate": egress.EgressGate()})
+        _zhida_locks.clear()

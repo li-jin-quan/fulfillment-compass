@@ -259,6 +259,12 @@ def apply_answer(ctx, value: str) -> dict:
         ctx.seen_calls.clear()
         if f in ("destination", "material"):
             ctx.compliance, ctx.classified, ctx.hs_candidates, ctx.shipment_hits = None, False, [], []
+        if f == "destination":
+            # 知乎情报是按旧目的地查的: 帖子、共识、效果和改动记录全部作废, 按新目的地重查
+            ctx.community_posts, ctx.read_questions = [], []
+            ctx.community, ctx.community_effect = None, None
+            ctx.community_deltas, ctx.community_flags = [], {}
+            ctx.intel_calls = 0
     ctx.asks.append({**pend, "answer_band": view.get("band") or view.get("value") or view["status"],
                      "parsed": parsed})
     ctx.pending = None
@@ -340,6 +346,10 @@ def shortlist_channels(ctx, args) -> ToolOutcome:
     usable = _apply_community_to_channels(ctx, usable)
     ctx.blocked, ctx.hits_by = blocked, hits_by
     excl = sorted(set(p.get("exclude_modes") or []) | set(args.get("exclude_modes") or []))
+    md = args.get("max_days")
+    if isinstance(md, int) and not isinstance(md, bool) and md > 0:
+        # 记下模型给过的时效上限: 中途转本地收尾、重筛渠道时也要守住
+        ctx.max_days = min(ctx.max_days or md, md)
     pool, notes = channel_agent.eligible(p, exclude_modes=excl, max_days=args.get("max_days"), channels=usable)
     scored = channel_agent.score(p, pool, args.get("priority"), notes)
     if not scored:
@@ -436,6 +446,7 @@ SEARCH_WORD = {"耳机": "蓝牙耳机", "锂电池": "充电宝", "充电器": 
                "家具": "家具", "鞋靴": "鞋子", "化妆品": "化妆品", "LED灯具": "LED灯", "手机配件": "手机配件",
                "杯子": "保温杯"}
 INTEL_SINCE_DAYS = 180
+MODE_SHORT = {"海运专线": "海运", "铁路": "铁路", "空运专线": "空运", "商业快递": "快递"}
 
 
 def intel_queries(profile: dict, topic: str) -> list:
@@ -542,8 +553,7 @@ def community_intel(ctx, args, client=None) -> ToolOutcome:
             "adopted": [{"id": x["id"], "label": x["label"], "effect": x["effect_text"], "sources": x["n"],
                          "non_institutional_sources": x["personal"]} for x in a["adopted"]],
             "pending": [{"id": x["id"], "label": x["label"], "why": x.get("why_pending", "")} for x in a["pending"]],
-            "filtered": a["filtered"],
-            "titles": [p["title"][:40] for p in ctx.community_posts if p["title"]][:4]}
+            "filtered": a["filtered"]}
     if replan:
         view["channels_invalidated"] = "社区信号改变了渠道时效, 之前的渠道筛选和成本已作废, 请重新 shortlist_channels"
     label = (f"知乎 {len(ctx.community_posts)} 条帖子 · 过滤 {sum(a['filtered'].values())} 条 → "
@@ -578,10 +588,11 @@ def _delta(ctx, what, frm, to, by, channel=""):
 
 
 def _same_key_doc(new: str, existing: str) -> bool:
-    """社区补的资质和已有清单说的是同一份文件: 新条目里的关键缩写（FCC、UN38.3、MSDS、CPNP…）已经出现在已有条目里。"""
+    """社区补的资质和已有清单说的是同一份文件: 新条目打头的关键缩写（FCC、UN38.3、MSDS、CPNP…）已经出现在已有条目里。"""
     import re
     keys = re.findall(r"[A-Za-z][A-Za-z0-9.\-]{2,}", new)
-    return any(k.lower() in existing.lower() for k in keys)
+    # 只看打头的那个缩写: "CPSC 电子申报所需的 GCC / CPC 证书" 和已有的 "CPC证书" 不是同一件事
+    return bool(keys) and keys[0].lower() in existing.lower()
 
 
 def _apply_community_to_compliance(ctx):
@@ -624,7 +635,7 @@ def _apply_community_to_channels(ctx, usable: list) -> list:
             c["days_min"] += n
             c["days_max"] += n
             sig = next((x for x in adopted if (x["effect"].get("add_days") or {}).get(ch["mode"])), None)
-            msg = f"知乎社区共识：{sig['label'] if sig else '时效有风险'}，时效 +{n} 天缓冲"
+            msg = f"知乎共识：{sig['label'] if sig else '时效有风险'}，{MODE_SHORT.get(ch['mode'], '')}时效 +{n} 天缓冲"
             ctx.community_flags[ch["id"]] = [{"code": sig["id"] if sig else "ZH", "message": msg}]
             _delta(ctx, "时效", f"{ch['days_min']}-{ch['days_max']} 天", f"{c['days_min']}-{c['days_max']} 天",
                    sig["label"] if sig else "", channel=ch["id"])

@@ -255,6 +255,13 @@ if isinstance(c, zhihu.ZhihuClient):
     check("两次真实请求", len(t.calls) == 2, len(t.calls))
     r3 = c.recommend_questions("b")
     check("超上限不发请求", len(t.calls) == 2 and r3.ok is False and r3.error == "rate_limited", (len(t.calls), r3))
+    # 上限的 1/4（最多 20 次）只留给问题推荐: 自动读回答用满了, 用户点"生成经验帖"仍能拿到推荐
+    t2 = FakeTransport((200, body(REC)))
+    c2 = zhihu.ZhihuClient(secret=SECRET, transport=t2, clock=Clock(), discovery_daily_cap=8)
+    got = [c2.question_answers(f"https://www.zhihu.com/question/{i}").ok for i in range(1, 9)]
+    check("自动读回答最多用到上限的 3/4", got == [True] * 6 + [False] * 2, got)
+    check("留给问题推荐的额度还在", c2.recommend_questions("c").ok and c2.recommend_questions("d").ok)
+    check("推荐也用完后才拒", c2.recommend_questions("e").error == "rate_limited")
     s = c.search("搜索不受问题发现上限影响")
     check("搜索不受影响", len(t.calls) == 3 and s.ok, len(t.calls))
     clock.t += 86400
@@ -283,7 +290,7 @@ zhihu.ZhihuClient(secret=SECRET, transport=FakeTransport((200, body(ANS))), cloc
                   snapshot_path=snap).question_answers("https://www.zhihu.com/question/123")
 zhihu.ZhihuClient(secret=SECRET, transport=FakeTransport((200, body({"Items": [SEARCH_ITEM]}))), clock=Clock(),
                   snapshot_path=snap).search("快照搜索", count=3, since=1750000000)
-off = lambda: zhihu.ZhihuClient(secret=SECRET, transport=FakeTransport(TimeoutError()), snapshot_path=snap)  # noqa: E731
+off = lambda: zhihu.ZhihuClient(secret=SECRET, transport=FakeTransport(TimeoutError()), clock=Clock(), snapshot_path=snap)  # noqa: E731
 r = off().hot_list()
 check("热榜快照", r.ok and r.source == "snapshot" and r.items[0].question_url == "https://www.zhihu.com/question/555", r)
 r = off().recommend_questions("快照主题")

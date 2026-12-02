@@ -99,7 +99,8 @@ check("body 为空", call["body"] in (None, b""))
 print("[3] 解析")
 check("ok", r.ok is True and r.source == "zhihu_search" and r.error is None, r)
 it = r.items[0]
-check("标题/链接/作者", it.title == ITEM["Title"] and it.url == ITEM["Url"] and it.author == "跨境老兵")
+check("标题/链接/作者（链接去掉跟踪参数）", it.title == ITEM["Title"] and it.url == "https://www.zhihu.com/answer/1"
+      and it.author == "跨境老兵", it.url)
 check("数字字段", it.votes == 345 and it.comments == 12 and it.authority == "3" and it.content_type == "Answer")
 check("去 HTML 标签", "<em>" not in it.snippet and "FCC ID" in it.snippet, it.snippet)
 check("摘要截断 160 加省略号", len(it.snippet) <= 161 and it.snippet.endswith("…"), len(it.snippet))
@@ -242,6 +243,21 @@ r = zhihu.ZhihuClient(secret=SECRET, transport=FakeTransport((401, b"{}")), snap
 check("鉴权失败不走快照", r.ok is False and r.error == "auth", r)
 r = zhihu.ZhihuClient(secret=SECRET, transport=FakeTransport(TimeoutError()), snapshot_path=snap).search("没存过", count=3)
 check("没存过的键照常失败", r.ok is False and r.error == "timeout")
+# 带时间窗的搜索: 快照和缓存的键用"近 N 天", 不用精确到秒的起点, 预热后断网下一秒也能回放
+win = zhihu.ZhihuClient(secret=SECRET, transport=FakeTransport((200, ok_body([ITEM]))), clock=Clock(),
+                        snapshot_path=snap)
+t0 = int(Clock()())
+win.search("窗口词", count=10, since=t0 - 180 * 86400)
+off2 = zhihu.ZhihuClient(secret=SECRET, transport=FakeTransport(TimeoutError()), clock=Clock(t0 + 1.0),
+                         snapshot_path=snap)
+r = off2.search("窗口词", count=10, since=t0 + 1 - 180 * 86400)
+check("带时间窗的搜索下一秒断网也能用快照", r.ok and r.source == "snapshot", r)
+cnt = FakeTransport((200, ok_body([ITEM])))
+ck = Clock()
+cc = zhihu.ZhihuClient(secret=SECRET, transport=cnt, clock=ck, snapshot_path=None)
+cc.search("缓存词", count=10, since=t0 - 180 * 86400)
+cc.search("缓存词", count=10, since=t0 + 5 - 180 * 86400)
+check("带时间窗的搜索 10 分钟内走缓存", len(cnt.calls) == 1, len(cnt.calls))
 bad_snap = os.path.join(tmpd, "bad.json")
 open(bad_snap, "w").write("{not json")
 r = zhihu.ZhihuClient(secret=SECRET, transport=FakeTransport(TimeoutError()), snapshot_path=bad_snap).search("x")

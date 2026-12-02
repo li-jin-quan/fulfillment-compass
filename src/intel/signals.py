@@ -31,6 +31,9 @@ DAY = 86400
 RECENT_DAYS = 180
 STALE_DAYS = 365
 MIN_SOURCES = 2
+WHY_ONE = "仅 1 个来源，缺少交叉印证"
+WHY_OLD = "找不到近半年的来源，可能已过时"
+WHY_INSTITUTIONAL = "全是物流、货代等机构号在说，缺其他人印证"
 EU = {"欧盟", "欧洲", "德国", "法国"}
 RISK_ORDER = {"低": 0, "中": 1, "高": 2}
 WIRELESS = {"耳机", "充电器", "LED灯具", "玩具", "手机配件", "锂电池"}
@@ -148,9 +151,14 @@ def _quote(text: str, rx) -> str:
     return ""
 
 
+def _canon(url: str) -> str:
+    """同一条内容从不同接口回来, 链接可能带不同的跟踪参数: 去掉查询参数和锚点再比。"""
+    return re.sub(r"[?#].*$", "", (url or "").strip()).rstrip("/")
+
+
 def _key(post: dict) -> str:
     a = (post.get("author") or "").strip()
-    return "a:" + a if a and a != "知乎用户" else "u:" + (post.get("url") or "")
+    return "a:" + a if a and a != "知乎用户" else "u:" + _canon(post.get("url"))
 
 
 def effect_text(effect: dict) -> list:
@@ -171,7 +179,7 @@ def analyze(posts, profile: dict, now: float) -> dict:
     kept = []
     seen_urls = set()
     for p in posts or []:
-        url = p.get("url") or ""
+        url = _canon(p.get("url"))
         if url and url in seen_urls:
             continue
         seen_urls.add(url)
@@ -230,8 +238,8 @@ def analyze(posts, profile: dict, now: float) -> dict:
                "high_authority": any(str(s["authority"]) in ("3", "4") for s in srcs), "recent": recent}
         ok = len(srcs) >= MIN_SOURCES and recent and personal >= 1
         if not ok:
-            sig["why_pending"] = ("只有 1 个来源" if len(srcs) < MIN_SOURCES else
-                                  "近 180 天没有来源" if not recent else "只有物流、货代等机构号在说，缺非机构来源印证")
+            sig["why_pending"] = (WHY_ONE if len(srcs) < MIN_SOURCES else
+                                  WHY_OLD if not recent else WHY_INSTITUTIONAL)
         (adopted if ok else pending).append(sig)
     return {"adopted": adopted, "pending": pending, "filtered": filtered, "used": len(kept)}
 

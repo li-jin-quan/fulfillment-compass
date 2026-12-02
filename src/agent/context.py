@@ -58,6 +58,7 @@ class RunContext:
     intel: list = field(default_factory=list)       # 公开情报结果（每次查询一条）
     intel_calls: int = 0
     community_posts: list = field(default_factory=list)   # 知乎帖子（公开内容, 去重后累积）
+    max_days: int = None                             # 模型筛渠道时给过的时效上限（本地收尾重筛时沿用）
     read_questions: list = field(default_factory=list)    # 已经读过回答的知乎问题
     community: dict = None                           # signals.analyze 的结果
     community_effect: dict = None                    # 生效信号合并后的效果（只收紧）
