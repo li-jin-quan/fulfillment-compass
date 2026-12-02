@@ -138,6 +138,11 @@ r = signals.analyze([post("🔥📌 2. 美西 5H 查验很多，开箱查验要�
 q = [s["quote"] for x in r["adopted"] for s in x["sources"]]
 check("引用是命中的那句原话", any("开箱查验" in x for x in q), q)
 check("引用去掉表情和列表编号", all("🔥" not in x and not x.startswith("2.") for x in q), q)
+long_ = "前面铺垫了很多很多很多很多很多很多很多很多很多很多很多很多很多的背景内容，" * 2 + "然后说美西 5H 查验很多，开箱查验要等两周，后面还有很多别的内容没有说完。"
+r = signals.analyze([post(long_, "", url="https://www.zhihu.com/question/1/answer/1", source="answer"),
+                     post("5H 查验很多。", "", url="https://www.zhihu.com/question/2/answer/2", source="answer")], EAR_US, NOW)
+first = r["adopted"][0]["sources"][0]["quote"] if r["adopted"] else ""
+check("展示时优先完整的一句话", first == "5H 查验很多。", first)
 check("标题去掉 - 知乎 后缀", signals._clean_title("美国清关 - 知乎") == "美国清关")
 
 print()

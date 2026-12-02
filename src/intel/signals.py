@@ -230,8 +230,8 @@ def analyze(posts, profile: dict, now: float) -> dict:
         srcs.sort(key=lambda s: (-(int(s["authority"]) if str(s["authority"]).isdigit() else 0), -s["edited_at"]))
         recent = any(s["edited_at"] and now - s["edited_at"] <= RECENT_DAYS * DAY for s in srcs)
         personal = sum(1 for s in srcs if not s["commercial"])
-        # 展示时非机构、署了名的排前面
-        srcs.sort(key=lambda s: (s["commercial"], not s["author"]))
+        # 展示时非机构、署了名的排前面, 再优先完整的一句话（不是从中间截出来的）
+        srcs.sort(key=lambda s: (s["commercial"], not s["author"], s["quote"].startswith("…") or s["quote"].endswith("…")))
         sig = {"id": spec["id"], "label": spec["label"], "effect": spec["effect"],
                "effect_text": effect_text(spec["effect"]), "n": len(srcs), "personal": personal,
                "sources": srcs[:3],
