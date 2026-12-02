@@ -2,7 +2,9 @@
 
 **会追问、会改主意，但碰不到你底价的跨境履约 agent。**
 
-说一句货的情况或丢一张发票，agent 一步步调用工具：HS 归类、查资质、筛渠道、算到岸成本；缺信息先问你，超预算自己改成分批方案；最后出一张决策卡（渠道、报关预检、到岸成本、补货、结汇、知乎社区情报）。
+说一句货的情况或丢一张发票，agent 一步步调用工具：HS 归类、查资质、筛渠道、算到岸成本；缺信息先问你，超预算自己改成分批方案；最后出一张决策卡（渠道、报关预检、到岸成本、补货、结汇、知乎社区经验）。
+
+它会去知乎读同类货、同目的地近半年的实战经验：多个独立来源印证的"社区共识"才会生效，而且只会让方案更稳（补资质、调高查验风险、给海运段加时效缓冲），每处改动都能点回原帖。出卡后还能看知乎直答的综合说法、一键生成去掉客户信息的经验帖回答知乎上的问题；首页的"出海雷达"列出知乎热榜里和外贸相关的话题。
 
 客户隐私在本地脱敏，协议底价、返点、承运商、内部规则只在本地计算；每一次发给外部的内容都在页面右栏实时列出、可展开核对。
 
@@ -40,6 +42,8 @@ python src/main.py --file data/test_invoice.xlsx --agent
 1. `docs/ARCHITECTURE.md` — 数据怎么流、模型用在哪不用在哪
 2. `docs/PRIVACY.md` — 隐私与商业机密：分级、出站口、盲区与对策、分级落地
 3. `src/agent/tools.py` — 8 个工具：模型看到什么、真值留在哪
+   - `src/intel/signals.py` — 知乎内容怎么变成"社区共识"、能改什么不能改什么
+   - `src/agent/community.py` — 知乎直答、经验帖草稿、出海雷达
 4. `src/agent/runner.py` — 驱动循环、追问暂停续跑、兜底切换
 5. `src/agent/policy.py` — 方案复核
 6. `src/privacy/egress.py` — 出站口
@@ -56,7 +60,10 @@ python tests/test_pipeline.py   # 业务流水线与回归（76）
 python tests/test_api.py        # 登录、会话、安全头、限流、落库（47）
 python tests/test_privacy.py    # 识别、脱敏还原、白名单、出站口、注入（176）
 python tests/test_zhihu.py      # 知乎开放平台客户端（80）
-python tests/test_agent.py      # agent 规划、重规划、追问、注入、零泄露、角色、接口（154）
+python tests/test_zhihu_discovery.py  # 知乎热榜、问题推荐、问题回答、时间过滤、每日上限（93）
+python tests/test_agent.py      # agent 规划、重规划、追问、注入、零泄露、角色、接口（156）
+python tests/test_signals.py    # 社区共识的门槛、过滤、适用范围、只收紧（33）
+python tests/test_community.py  # 知乎经验进决策、直答、经验帖、雷达及接口（77）
 ```
 
 不联网、不需要真密钥：模型和知乎接口都用假实现回放。
