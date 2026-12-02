@@ -59,11 +59,11 @@ python src/main.py --file data/test_invoice.xlsx --agent
 python tests/test_pipeline.py   # 业务流水线与回归（76）
 python tests/test_api.py        # 登录、会话、安全头、限流、落库（47）
 python tests/test_privacy.py    # 识别、脱敏还原、白名单、出站口、注入（176）
-python tests/test_zhihu.py      # 知乎开放平台客户端（80）
-python tests/test_zhihu_discovery.py  # 知乎热榜、问题推荐、问题回答、时间过滤、每日上限（93）
+python tests/test_zhihu.py      # 知乎开放平台客户端（82）
+python tests/test_zhihu_discovery.py  # 知乎热榜、问题推荐、问题回答、时间过滤、每日上限（96）
 python tests/test_agent.py      # agent 规划、重规划、追问、注入、零泄露、角色、接口（156）
-python tests/test_signals.py    # 社区共识的门槛、过滤、适用范围、只收紧（33）
-python tests/test_community.py  # 知乎经验进决策、直答、经验帖、雷达及接口（77）
+python tests/test_signals.py    # 社区共识的门槛、过滤、适用范围、只收紧（35）
+python tests/test_community.py  # 知乎经验进决策、直答、经验帖、雷达及接口（94）
 ```
 
 不联网、不需要真密钥：模型和知乎接口都用假实现回放。
