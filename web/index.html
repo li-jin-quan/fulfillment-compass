@@ -105,6 +105,11 @@
   .ask .opts button { cursor:pointer; padding:6px 12px; border-radius:16px; border:1px solid #3b5bdb; background:#152a4d; color:#dbeafe; font-size:13px; }
   .ask .row2 { display:flex; gap:8px; } .ask input { flex:1; padding:8px 10px; border-radius:8px; border:1px solid var(--line); background:#0d1016; color:#fff; font-size:14px; }
   .ask .btn { padding:8px 16px; font-size:13px; }
+  /* 追问卡贴住视口底部: 轨迹再长, 回答框也不会滚出屏幕 */
+  .ask { position:sticky; bottom:10px; z-index:6; box-shadow:0 12px 34px rgba(0,0,0,.6); }
+  .ask.settled { position:static; opacity:.55; box-shadow:none; }
+  /* 右栏出站审查跟随: 拖着看左边推理时, 发出去的字节一直在视野里 */
+  #live > .panel:last-child { align-self:start; position:sticky; top:14px; max-height:calc(100vh - 28px); overflow:auto; }
   .orig { font-size:13.5px; line-height:1.9; padding:10px 12px; background:#0a0d13; border:1px solid var(--line); border-radius:8px; word-break:break-all; }
   .orig mark { background:#4a1d27; color:#fecaca; border-radius:3px; padding:0 2px; }
   .orig mark[data-k]::after { content:attr(data-k); font-size:10px; color:#fca5a5; margin-left:3px; vertical-align:super; }
@@ -440,7 +445,11 @@ function runFile(){
 }
 function answer(v){
   if(!RUN || BUSY) return; v = String(v||'').trim(); if(!v) return;
-  document.querySelectorAll('.ask').forEach(a=>{ a.querySelectorAll('button,input').forEach(x=>x.disabled=true); });
+  // answered 之后解除吸底, 否则多个卡片抢同一个位置叠在一起
+  document.querySelectorAll('.ask').forEach(a=>{
+    a.classList.add('settled');
+    a.querySelectorAll('button,input').forEach(x=>x.disabled=true);
+  });
   const t = document.createElement('div'); t.className='note thought'; t.textContent = '已收到：' + v + '（本地解析，只把区间传给模型，不发精确数）';
   $('trace').appendChild(t);
   streamPost('/api/agent/answer', {method:'POST', headers:hdr(true), body:JSON.stringify({run_id:RUN, ask_id:ASK_ID, value:v})});
@@ -508,7 +517,10 @@ function addAsk(e){
   const inp = box.querySelector('input');
   box.querySelector('.row2 .btn').onclick=()=>answer(inp.value);
   inp.onkeydown = ev => { if(ev.key === 'Enter') answer(inp.value); };
-  $('trace').appendChild(box); box.scrollIntoView({block:'nearest'}); inp.focus();
+  $('trace').appendChild(box);
+  // center 而不是 nearest: nearest 只让卡片"擦到边", 高度一超就只露标题, 输入框还在屏幕外
+  box.scrollIntoView({block:'center', behavior:'smooth'});
+  setTimeout(() => inp.focus({preventScroll:true}), 220);
 }
 function highlight(text, spans){
   let out = '', pos = 0;
