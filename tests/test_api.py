@@ -183,6 +183,12 @@ for i in range(140):
     codes.append(r.status_code)
 check("连打触发 429", 429 in codes, f"状态码集合={set(codes)}")
 
+print("[10] 评委演示入口默认关闭")
+r = client.post("/api/demo-login")
+check("没开 DEMO_OPEN 时 403", r.status_code == 403, r.status_code)
+cfg = client.get("/api/config").json()
+check("/api/config 暴露 demo_open=false", cfg.get("demo_open") is False, cfg.get("demo_open"))
+
 print()
 print(f"通过 {passed} / 失败 {failed}")
 if failed:
