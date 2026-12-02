@@ -163,6 +163,8 @@
   .login-row span { width:44px; font-size:14px; color:var(--sub); }
   #gate input { flex:1; padding:12px 14px; font-size:15px; color:var(--ink); background:#0d1016; border:1px solid var(--line); border-radius:9px; }
   .login-btn { width:100%; margin-top:6px; padding:14px; font-size:16px; font-weight:700; color:#fff; border:0; border-radius:9px; cursor:pointer; background:var(--blue); }
+  .login-btn.demo { margin-top:12px; padding:12px; font-size:14px; font-weight:600; background:transparent; border:1px solid #2f6bd8; color:#9dc0ff; }
+  .login-btn.demo:hover { background:#101a2e; }
   #loginerr { min-height:18px; margin-top:12px; font-size:13px; text-align:center; color:var(--warn); }
   body.gated .nav .nav-right > :not(.always), body.gated .hero, body.gated .wrap { display:none !important; }
   #filewarn { display:none; position:fixed; inset:0; z-index:9999; background:var(--bg); padding:80px 24px; text-align:center; }
@@ -213,6 +215,7 @@ if(location.protocol === 'file:'){
   <div class="login-row"><span>密码</span><input id="pass" type="password" placeholder="密码" autocomplete="current-password" onkeydown="if(event.key==='Enter')login()"></div>
   <div id="puzzle-slot"></div>
   <button class="login-btn" onclick="login()">解锁并进入</button>
+  <button class="login-btn demo" id="demobtn" onclick="demoLogin()" style="display:none">评委演示 · 免登录直接体验</button>
   <div id="loginerr"></div>
 </div>
 
@@ -304,6 +307,7 @@ function money(v){ return '$' + Number(v||0).toLocaleString('en-US', {maximumFra
 function $(id){ return document.getElementById(id); }
 
 let TOKEN = sessionStorage.getItem('fc_token') || '';
+let DEMO_OPEN = false;
 let ME = null, RUN = null, BUSY = false, VIEW = '', ENGINE = 'local', EGN = 0, ASK_ID = '';
 
 /* ---------------- 登录 ---------------- */
@@ -338,18 +342,32 @@ async function login(){
     wipe(); TOKEN = c.token; sessionStorage.setItem('fc_token', TOKEN); enterApp();
   } catch(e){ lockApp('服务没连上, 先启动后端服务'); }
 }
+async function demoLogin(){
+  /* 评委入口: 后端 DEMO_OPEN=1 才有效, 发的是客户视角会话, 内部接口照样进不去 */
+  try {
+    const r = await fetch('/api/demo-login', {method:'POST'});
+    const c = await r.json();
+    if(!r.ok){ lockApp(c.detail || '演示入口没开，用账号密码进'); return; }
+    wipe(); TOKEN = c.token; sessionStorage.setItem('fc_token', TOKEN); enterApp();
+  } catch(e){ lockApp('服务没连上, 先启动后端服务'); }
+}
 function hdr(json){ const h = json ? {'Content-Type':'application/json'} : {}; if(TOKEN) h['X-Session'] = TOKEN; return h; }
 async function doLogout(){
   try { await fetch('/api/logout', {method:'POST', headers:hdr()}); } catch(e) {}
   TOKEN = ''; ME = null; sessionStorage.removeItem('fc_token'); if(window.Captcha) Captcha.init(); lockApp('已经退出了, 重新拖拼图登录');
 }
 async function loadConfig(){
+  let c = null;
   try {
-    const c = await (await fetch('/api/config')).json();
+    c = await (await fetch('/api/config')).json();
     const e = $('engine'); e.textContent = c.llm_online ? ('模型规划 · ' + (c.llm_model || 'AI')) : '本地规划';
     e.className = 'pill always ' + (c.llm_online ? 'on' : 'local');
     const z = $('zhihu'); z.textContent = c.zhihu_online ? '知乎情报 在线' : '知乎情报 未配置'; z.className = 'pill' + (c.zhihu_online ? ' on' : '');
   } catch(e) { lockApp('服务没连上, 先启动后端服务'); return; }
+  DEMO_OPEN = !!(c && c.demo_open);
+  const db = $('demobtn'); if(db) db.style.display = DEMO_OPEN ? 'block' : 'none';
+  const wantDemo = /(?:^|[?&])demo=1(?:&|$)/.test(location.search) || location.hash === '#demo';
+  if(!TOKEN && DEMO_OPEN && wantDemo){ demoLogin(); return; }
   if(TOKEN){ enterApp(); } else { lockApp(); }
 }
 loadConfig();
