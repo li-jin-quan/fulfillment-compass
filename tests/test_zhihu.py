@@ -99,7 +99,8 @@ check("body 为空", call["body"] in (None, b""))
 print("[3] 解析")
 check("ok", r.ok is True and r.source == "zhihu_search" and r.error is None, r)
 it = r.items[0]
-check("标题/链接/作者", it.title == ITEM["Title"] and it.url == ITEM["Url"] and it.author == "跨境老兵")
+check("标题/链接/作者（链接去掉跟踪参数）", it.title == ITEM["Title"] and it.url == "https://www.zhihu.com/answer/1"
+      and it.author == "跨境老兵", it.url)
 check("数字字段", it.votes == 345 and it.comments == 12 and it.authority == "3" and it.content_type == "Answer")
 check("去 HTML 标签", "<em>" not in it.snippet and "FCC ID" in it.snippet, it.snippet)
 check("摘要截断 160 加省略号", len(it.snippet) <= 161 and it.snippet.endswith("…"), len(it.snippet))
@@ -242,6 +243,44 @@ r = zhihu.ZhihuClient(secret=SECRET, transport=FakeTransport((401, b"{}")), snap
 check("鉴权失败不走快照", r.ok is False and r.error == "auth", r)
 r = zhihu.ZhihuClient(secret=SECRET, transport=FakeTransport(TimeoutError()), snapshot_path=snap).search("没存过", count=3)
 check("没存过的键照常失败", r.ok is False and r.error == "timeout")
+# 带时间窗的搜索: 快照和缓存的键用"近 N 天", 不用精确到秒的起点, 预热后断网下一秒也能回放
+win = zhihu.ZhihuClient(secret=SECRET, transport=FakeTransport((200, ok_body([ITEM]))), clock=Clock(),
+                        snapshot_path=snap)
+t0 = int(Clock()())
+win.search("窗口词", count=10, since=t0 - 180 * 86400)
+off2 = zhihu.ZhihuClient(secret=SECRET, transport=FakeTransport(TimeoutError()), clock=Clock(t0 + 1.0),
+                         snapshot_path=snap)
+r = off2.search("窗口词", count=10, since=t0 + 1 - 180 * 86400)
+check("带时间窗的搜索下一秒断网也能用快照", r.ok and r.source == "snapshot", r)
+cnt = FakeTransport((200, ok_body([ITEM])))
+ck = Clock()
+cc = zhihu.ZhihuClient(secret=SECRET, transport=cnt, clock=ck, snapshot_path=None)
+cc.search("缓存词", count=10, since=t0 - 180 * 86400)
+cc.search("缓存词", count=10, since=t0 + 5 - 180 * 86400)
+check("带时间窗的搜索 10 分钟内走缓存", len(cnt.calls) == 1, len(cnt.calls))
+edge = dict(ITEM, EditTime=t0 - 180 * 86400)
+tw = zhihu.ZhihuClient(secret=SECRET, transport=FakeTransport((200, ok_body([edge]))), clock=Clock(), snapshot_path=None)
+ck2 = tw._clock
+check("时间窗内的帖子照常返回", len(tw.search("边界词", count=10, since=t0 - 180 * 86400).items) == 1)
+tw._clock = Clock(t0 + 1.0)
+check("缓存命中后也按新时间窗过滤", tw.search("边界词", count=10, since=t0 + 1 - 180 * 86400).items == [])
+old_snap = os.path.join(tmpd, "old.json")
+json.dump({"zhihu_search|旧词|3": {"fetched_at": 1764547200.0, "query": "旧词", "answer": None, "ok": True,
+           "source": "zhihu_search", "error": None,
+           "items": [{**{k: v for k, v in zhihu.IntelItem(title="t", url="https://www.zhihu.com/answer/9?utm_source=x",
+                                                          author="", snippet="", votes=0, comments=0, authority="", content_type="").__dict__.items()}},
+                     {**{k: v for k, v in zhihu.IntelItem(title="t2", url="https://evil.example/answer/9",
+                                                          author="", snippet="", votes=0, comments=0, authority="", content_type="").__dict__.items()}}]}},
+          open(old_snap, "w"), ensure_ascii=False)
+r = zhihu.ZhihuClient(secret=SECRET, transport=FakeTransport(TimeoutError()), snapshot_path=old_snap).search("旧词", count=3)
+check("快照回放时链接也规范化", r.ok and [x.url for x in r.items] == ["https://www.zhihu.com/answer/9", ""], r)
+pc = zhihu.ZhihuClient(secret=SECRET, snapshot_path=None)
+check("知乎链接只认内容页路径", pc._canonical_url("https://www.zhihu.com/oauth/authorize") == ""
+      and pc._canonical_url("https://www.zhihu.com/question/1/answer/2") == "https://www.zhihu.com/question/1/answer/2"
+      and pc._canonical_url("https://zhuanlan.zhihu.com/p/3?x=1") == "https://zhuanlan.zhihu.com/p/3")
+os.environ["ZHIHU_DISCOVERY_CAP"] = "10"
+check("问题发现上限可用环境变量调（未实名账号每天 10 次）", zhihu.ZhihuClient(secret=SECRET)._discovery_cap == 10)
+os.environ.pop("ZHIHU_DISCOVERY_CAP")
 bad_snap = os.path.join(tmpd, "bad.json")
 open(bad_snap, "w").write("{not json")
 r = zhihu.ZhihuClient(secret=SECRET, transport=FakeTransport(TimeoutError()), snapshot_path=bad_snap).search("x")

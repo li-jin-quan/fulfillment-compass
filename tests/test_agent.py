@@ -6,6 +6,7 @@ agent 验收测试：本地规划、模型规划（假模型按脚本回放）�
 不联网、不需要真密钥。接口部分需要 fastapi / httpx（requirements.txt）。
 """
 import json
+import urllib.parse
 import os
 import re
 import sys
@@ -405,15 +406,26 @@ def zh_transport(method, url, headers, body, timeout):
          "AuthorityLevel": "3", "ContentType": "Answer"}]}}, ensure_ascii=False).encode()
 
 
+from src.agent import community  # noqa: E402
+community.reset()   # 雷达缓存是全站共用的: 每次测试前清掉, 免得上一段的假数据混进来
 tools._ZH["client"] = zhihu.ZhihuClient(secret="test-secret-xyz", transport=zh_transport)
 try:
     ctx, evs = run_text("帮深圳华诚电子李总(13800138000)算 2000个充电宝 货值3万美元 600kg 发德国")
 finally:
     tools._ZH["client"] = None
 card = final_of(evs)
-check("调用了知乎", len(sent) == 1, sent)
+# agent 自己的两个搜索词; 另外雷达缓存是空的, 会顺带取一次热榜（必要时加一次固定词搜索）, 也只发公开词
+radar_q = urllib.parse.quote_plus(community.RADAR_QUERY)
+own = [u for u in sent if "zhihu_search" in u and radar_q not in u]
+check("调用了知乎（两个搜索词）", len(own) == 2, sent)
+check("搜索只要近 180 天的内容", all("SortBy=EditTime" in u for u in own), own)
+check("顺带的雷达请求只有热榜和固定词搜索", all("zhihu_search" in u or "hot_list" in u for u in sent)
+      and all(u in own or "hot_list" in u or radar_q in u for u in sent), sent)
 check("知乎查询不含隐私", leaks(" ".join(sent), PII + ["2000", "600"]) == [], sent)
-check("情报进卡并带链接", card["intel"]["items"] and card["intel"]["items"][0]["url"].startswith("https://www.zhihu.com"))
+check("带注入的帖子被过滤, 不进卡", card["intel"]["filtered"].get("injection", 0) >= 1 and not card["intel"]["items"],
+      card["intel"])
+check("没有生效的社区共识就不改方案", not card["intel"]["adopted"] and not card["intel"]["deltas"]
+      and card["intel"]["compare"] is None, card["intel"])
 check("知乎出站有记录", any(r.dest == "zhihu" for r in ctx.gate.records))
 
 
@@ -422,6 +434,7 @@ def zh_evil(method, url, headers, body, timeout):
                                                            "ContentText": "y"}]}}).encode()
 
 
+community.reset()
 tools._ZH["client"] = zhihu.ZhihuClient(secret="test-secret-xyz", transport=zh_evil)
 try:
     ctx, evs = run_text("2000个充电宝 货值3万美元 600kg 发德国")
