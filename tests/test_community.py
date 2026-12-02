@@ -358,7 +358,7 @@ n = len(rf.sent)
 community.radar(client=client_of(rf), now=NOW + 60)
 check("30 分钟内走缓存", len(rf.sent) == n)
 community.reset()
-cf = Fake(hot=HOT[1:], search={"新规": [it("墨西哥清关要正本吗", "https://www.zhihu.com/question/9501/answer/1", "张三", "清关经验")]})
+cf = Fake(hot=HOT[1:], search={"新规": [it("墨西哥清关要正本吗", "https://www.zhihu.com/question/9501/answer/1", "张三", "清关经验", days=3)]})
 rd = community.radar(client=client_of(cf), now=NOW)
 check("热榜没有相关时如实为空, 补近 7 天讨论", rd["hot"] == [] and rd["hot_total"] == 2 and rd["chatter"], rd)
 check("补充搜索只要近 7 天", any("SortBy" in s and str(NOW - 7 * 86400) in urllib.parse.unquote(s) for s in cf.sent), cf.sent)
@@ -486,9 +486,59 @@ finally:
     community.HOT_DAILY_CAP = saved_hot
 check("热榜有每日上限", "hot_list" not in hf.endpoints() and rd["status"] in ("unavailable", "chatter_only"), (hf.endpoints(), rd))
 community.reset()
-gf = Fake(hot=HOT[1:], search={"新规": [it("墨西哥清关要正本吗", "https://www.zhihu.com/question/9501/answer/1", "张三", "清关经验")]})
+gf = Fake(hot=HOT[1:], search={"新规": [it("墨西哥清关要正本吗", "https://www.zhihu.com/question/9501/answer/1", "张三", "清关经验", days=3)]})
 community.radar(client=client_of(gf), now=NOW)
 check("雷达的补充搜索也过出站口", any(r.kind == "radar_search" for r in community.radar_gate().records))
+community.reset()
+
+print("[11] 第二轮：试筛不当上限、引文避开金额、直答失败不串行重试、热榜进决策、推荐按品类")
+ctx_x = runner.new_context(parser_agent.parse("1000件蓝牙耳机 货值$50,000 200kg 加急 发美国"), "judge", "internal", "standard",
+                           original_text="x")
+tools.shortlist_channels(ctx_x, {"priority": "speed", "max_days": 1})
+check("筛不出渠道的时效上限不记", ctx_x.max_days is None, ctx_x.max_days)
+tools.shortlist_channels(ctx_x, {"priority": "speed", "max_days": 30})
+check("筛得出渠道的时效上限才记", ctx_x.max_days == 30, ctx_x.max_days)
+community.reset()
+ov = tools.community_intel(ctx_x, {"topic": "清关"}, client=client_of(Fake())).view
+check("渠道作废时提醒模型沿用原来的时效上限", "max_days=30" in str(ov.get("channels_invalidated", "")), ov.get("channels_invalidated"))
+
+LONGQ = "这一年我们自己发了二十多票美线带电货，最深的体会就是查验率明显上升，单证和实物不一致的基本都被开箱查验。"
+picked = community._best_quote([
+    {"quote": LONGQ, "title": "t", "author": "张三", "commercial": False},
+    {"quote": "5H 查验一次 73美元。", "title": "t", "author": "李四", "commercial": False}])
+check("引文避开带金额的句子", picked and "美元" not in picked["quote"], picked)
+picked = community._best_quote([{"quote": "5H 查验一次 73美元。", "title": "t", "author": "李四", "commercial": False}])
+check("只有带金额的引文时不引", picked is None, picked)
+
+community.reset()
+zf2 = Slow(fail={"completions"})
+zc3 = client_of(zf2)
+ths = [threading.Thread(target=community.zhida_for_run, args=(ctx,), kwargs={"client": zc3}) for _ in range(4)]
+[t.start() for t in ths]
+[t.join() for t in ths]
+check("直答失败时并发请求不串行重试", zf2.endpoints().count("completions") == 1, zf2.endpoints())
+rr = community.zhida_for_run(ctx, client=zc3)
+check("直答失败短时间内不再重试", zf2.endpoints().count("completions") == 1 and rr.get("reason"), (zf2.endpoints(), rr))
+
+community.reset()
+HOT_US = [{"Title": "美国港口拥堵严重，大量集装箱甩柜，跨境卖家怎么办？", "Url": "https://www.zhihu.com/question/7101", "Summary": "美国西海岸……"}]
+hf2 = Fake(hot=HOT_US, search={"清关": [it("美线海运", "https://zhuanlan.zhihu.com/p/9701", "张三", "最近美西甩柜很严重，船期延误一周。")]})
+ctx_h = runner.new_context(parser_agent.parse("1000件蓝牙耳机 货值$50,000 200kg 加急 发美国"), "judge", "internal", "standard",
+                           original_text="x")
+tools.community_intel(ctx_h, {"topic": "清关"}, client=client_of(hf2))
+sea = next((x for x in (ctx_h.community or {}).get("adopted", []) if x["id"] == "ZH-SEA-DELAY"), None)
+check("热榜里和目的地对上的话题作为来源进决策", sea and any(s["source"] == "hot" for s in sea["sources"]), ctx_h.community)
+ctx_h2 = runner.new_context(parser_agent.parse("500件化妆品 货值$5,000 100kg 发德国"), "judge", "internal", "standard",
+                            original_text="x")
+tools.community_intel(ctx_h2, {"topic": "清关"}, client=client_of(hf2))
+check("目的地对不上的热榜话题不进决策", not any(p.get("source") == "hot" for p in ctx_h2.community_posts),
+      [p.get("title") for p in ctx_h2.community_posts])
+
+community.reset()
+rq = Fake()
+community.related_questions(ctx, client=client_of(rq))
+recq = [urllib.parse.unquote_plus(s) for s in rq.sent if "question_recommendations" in s]
+check("问题推荐先按品类 + 目的地找", recq and "蓝牙耳机" in recq[0] and "美国" in recq[0], recq)
 community.reset()
 
 # ================================================================ 接口

@@ -22,6 +22,7 @@ from . import render, tools
 ZHIDA_TTL = 86400
 ZHIDA_FORMAT = "请分点简要回答。"
 ZHIDA_DAILY_CAP = 60
+ZHIDA_RETRY = 300             # 直答失败（超时、限流、服务出错）后 5 分钟内不再重试, 同一问题的并发请求直接拿到这次失败
 RADAR_TTL = 1800
 RADAR_RETRY = 300
 HOT_DAILY_CAP = 60            # 热榜官方每天 100 次; 正常 30 分钟一次用不到 50 次, 连续失败时也不超过这个数
@@ -38,6 +39,7 @@ TRADE = re.compile(r"关税|海关|清关|出口|进口|外贸|跨境|出海|海
                    r"贸易(?:战|摩擦|壁垒|协定|顺差|逆差|政策|保护)|供应链|物流|中欧班列|货代")
 # 适合回答的知乎问题: 要和物流、清关、跨境卖货直接相关
 LOGI = re.compile(r"跨境|物流|清关|海运|空运|关税|货代|报关|海关|亚马逊|FBA|外贸|出海|头程|海外仓|认证")
+MONEY = re.compile(r"[$￥¥€]\s?\d|\d\s?(美元|美金|元|欧元)")
 MODE_NAME = {"空运专线": "空运专线", "商业快递": "国际快递", "海运专线": "海运专线", "铁路": "铁路专线"}
 
 
@@ -64,7 +66,7 @@ def zhida_question(profile: dict) -> str:
 def _zhida_cached(q, now):
     with _lock:
         hit = _zhida["cache"].get(q)
-        if hit and now - hit["at"] < ZHIDA_TTL:
+        if hit and now - hit["at"] < hit.get("ttl", ZHIDA_TTL):
             return {**hit["data"], "cached": True}
     return None
 
@@ -103,7 +105,11 @@ def _ask_zhida(ctx, q, client, now) -> dict:
     if not res.ok:
         reason = {"disabled": "未配置知乎开放平台密钥", "timeout": "知乎直答超时", "rate_limited": "知乎直答限流",
                   "auth": "知乎密钥无效"}.get(res.error, "知乎直答暂不可用")
-        return {"status": res.error or "unavailable", "question": q, "reason": reason}
+        fail = {"status": res.error or "unavailable", "question": q, "reason": reason}
+        if res.error in ("timeout", "network", "server", "rate_limited", "bad_response"):
+            with _lock:
+                _zhida["cache"][q] = {"at": now, "data": fail, "ttl": ZHIDA_RETRY}
+        return fail
     data = {"status": "snapshot" if res.source == "snapshot" else "ok", "question": q, "answer": res.answer,
             "fetched_at": res.fetched_at}
     with _lock:
@@ -125,9 +131,11 @@ def _mode_by_name(ctx, name: str) -> str:
     return ""
 
 
-def _best_quote(sources: list):
-    """经验帖里引用哪一句: 署了名的个人优先, 其次是完整的一句话（不是从中间截出来的）, 再其次越短越好。"""
-    cands = [y for y in sources if y.get("quote") and y.get("quote") != y.get("title")]
+def _best_quote(sources: list, ctx=None):
+    """经验帖里引用哪一句: 署了名的个人优先, 其次是完整的一句话（不是从中间截出来的）, 再其次越短越好。
+    带金额、或者恰好含这票货精确数值的句子不引（会让整篇草稿被拦下）。"""
+    cands = [y for y in sources if y.get("quote") and y.get("quote") != y.get("title")
+             and not MONEY.search(y["quote"]) and not (ctx and _number_leaks(ctx, y["quote"]))]
     if not cands:
         return None
 
@@ -188,7 +196,7 @@ def build_draft(ctx) -> dict:
     if intel.get("adopted"):
         lines += ["", "三、参考了知乎上的这些经验"]
         for x in intel["adopted"][:4]:
-            src = _best_quote(x["sources"])
+            src = _best_quote(x["sources"], ctx)
             if src:
                 who = f"答主 {src['author']}" if src.get("author") and src["author"] != "知乎用户" else "知乎回答"
                 lines.append(f"- {x['label']}：「{_cut(src['quote'])}」（{who}）")
@@ -220,7 +228,7 @@ def _number_leaks(ctx, text: str) -> list:
         form = f"{int(v)}" if float(v).is_integer() else f"{v:g}"
         if len(form) >= 3 and re.search(rf"(?<![\d.]){re.escape(form)}(?![\d.])", flat):
             out.append(k)
-    if re.search(r"[$￥¥€]\s?\d|\d\s?(美元|美金|元|欧元)", text):
+    if MONEY.search(text):
         out.append("金额")
     return out
 
@@ -236,19 +244,27 @@ def related_questions(ctx, client=None, limit: int = 5) -> list:
     out = out[:3]
     client = client or tools.zhihu_client()
     dest = ctx.profile.get("destination") if ctx.profile.get("destination") in tools.DEST_ENUM else ""
-    q = f"跨境物流 {dest}".strip()
-    if client.enabled():
-        try:
-            ctx.gate.check({"query": q}, "zhihu", "zhihu_question_recommendations")
-        except egress.EgressBlocked:
-            return out
-    res = client.recommend_questions(q, count=10)
-    if res.ok:
-        for it in res.items:
-            u = it.question_url or ""
-            if u and u not in seen and LOGI.search(it.title or "") and u.startswith("https://"):
-                seen.add(u)
-                out.append({"title": it.title, "url": u, "from": "知乎推荐的待回答问题"})
+    word = tools.SEARCH_WORD.get(ctx.profile.get("category"), "")
+    # 先按"品类 + 目的地"找（最对口）, 物流相关的不到 2 条再按"跨境物流 + 目的地"补一次; 两个查询各缓存 24 小时
+    for q in dict.fromkeys(x for x in (f"{word} {dest}".strip() if word else "", f"跨境物流 {dest}".strip()) if x):
+        if len(out) >= limit:
+            break
+        if client.enabled():
+            try:
+                ctx.gate.check({"query": q}, "zhihu", "zhihu_question_recommendations")
+            except egress.EgressBlocked:
+                continue
+        res = client.recommend_questions(q, count=10)
+        got = 0
+        if res.ok:
+            for it in res.items:
+                u = it.question_url or ""
+                if u and u not in seen and LOGI.search(it.title or "") and u.startswith("https://"):
+                    seen.add(u)
+                    got += 1
+                    out.append({"title": it.title, "url": u, "from": "知乎推荐的待回答问题"})
+        if got >= 2:
+            break
     return out[:limit]
 
 

@@ -710,7 +710,8 @@ function zhBanner(it){
   return b + `<button class="linkbtn" style="margin-top:2px" onclick="const z=$('zhcard'); if(z) z.scrollIntoView({behavior:'smooth', block:'start'})">查看原文出处与前后对比 ↓</button></div>`;
 }
 function srcHtml(y){
-  const who = [y.author && y.author !== '知乎用户' ? esc(y.author) : (y.source === 'answer' ? '知乎回答（平台未返回作者名）' : '匿名用户'), y.badge ? esc(y.badge) : '', ym(y.edited_at)].filter(Boolean).join(' · ');
+  const who = y.source === 'hot' ? ['知乎热榜', y.badge ? esc(y.badge.replace(/^热榜/, '')) : '', ym(y.edited_at)].filter(Boolean).join(' · ')
+    : [y.author && y.author !== '知乎用户' ? esc(y.author) : (y.source === 'answer' ? '知乎回答（平台未返回作者名）' : '匿名用户'), y.badge ? esc(y.badge) : '', ym(y.edited_at)].filter(Boolean).join(' · ');
   return `<div class="src"><div class="q">「${esc(y.quote || y.title)}」</div>
     <div class="by">${who}${y.commercial ? ' <span class="chip amber">机构号</span>' : ''}${String(y.authority) === '3' || String(y.authority) === '4' ? ' <span class="chip blue">高权威答主</span>' : ''}
       · ${zlink(y.url, esc(y.title || '原文') + ' ↗')}</div></div>`;
@@ -735,7 +736,7 @@ function renderIntel(it){
     const fl = [f.injection ? `疑似想操纵 AI 结论的内容 ${f.injection} 条` : '', f.promo ? `营销软文 ${f.promo} 条` : '', f.stale ? `一年以上的旧帖 ${f.stale} 条` : ''].filter(Boolean);
     const nf = (f.injection||0) + (f.promo||0) + (f.stale||0);
     h += `<div class="graybox">共读了 ${it.posts} 条知乎内容${nf ? `，拦下 ${nf} 条：${fl.join('、')}` : ''}。<br>
-      生效门槛：近半年内至少 2 个独立来源印证（知乎上每人对同一问题只能答一次），且不全是物流、货代机构号；只做保守加固（补资质、调高风险、加时效缓冲），绝不放宽。${st === 'snapshot' ? '<br>现场网络不可用，用的是 ' + esc(new Date((it.fetched_at||0)*1000).toLocaleString()) + ' 抓取的快照。' : ''}</div>`;
+      生效门槛：至少 2 个独立来源印证（知乎上每人对同一问题只能答一次；当天热榜上和目的地对上的话题也算一个），其中至少 1 个在近半年内，且不全是物流、货代机构号；只做保守加固（补资质、调高风险、加时效缓冲），绝不放宽。${st === 'snapshot' ? '<br>现场网络不可用，用的是 ' + esc(new Date((it.fetched_at||0)*1000).toLocaleString()) + ' 抓取的快照。' : ''}</div>`;
   }
   if(ad.length){
     h += `<div class="subh">生效的社区共识（${ad.length} 条）</div>`;

@@ -60,7 +60,7 @@
         def __init__(self, secret: str | None = None, base: str = "https://developer.zhihu.com",
                      timeout: float = 4.0, transport=None, clock=time.time,
                      cache_ttl: float = 600.0, snapshot_path: str | None = None,
-                     discovery_ttl: float = 86400.0, discovery_daily_cap: int = 80, discovery_reserve: int = 20):
+                     discovery_ttl: float = 86400.0, discovery_daily_cap: int | None = None, discovery_reserve: int = 20):
             secret 为 None 时读环境变量 ZHIHU_ACCESS_SECRET; 空串视为未配置。
         def enabled(self) -> bool
         def search(self, query: str, count: int = 5, source: str = "zhihu", since: int | None = None) -> IntelResult
@@ -104,10 +104,13 @@
     缓存: 成功结果按 (接口, query, option) 缓存。问题发现使用 discovery_ttl，其他结果接口使用 cache_ttl。
         用注入的 clock 判断过期，失败不缓存，线程安全。
 
-    链接: 条目的 Url 只认 zhihu.com / www.zhihu.com / zhuanlan.zhihu.com, 统一成 https、去掉查询参数和锚点
-        （跟踪参数不同的同一回答算同一个链接）; 别的主机、别的协议一律置空。
+    链接: 条目的 Url 只认 zhihu.com / www.zhihu.com / zhuanlan.zhihu.com 上的内容页（问题、回答、专栏文章、视频、想法）,
+        统一成 https、去掉查询参数和锚点（跟踪参数不同的同一回答算同一个链接）; 别的主机、路径、协议一律置空。
+        快照回放出来的条目同样规范化。
+    时间窗: 带 since 的搜索, 不管结果来自接口、缓存还是快照, 返回前都丢掉编辑时间早于 since 的条目。
 
-    每日上限: 每个客户端实例按北京时间自然日共用 discovery_daily_cap 次问题发现请求，默认 80 次。
+    每日上限: 每个客户端实例按北京时间自然日共用 discovery_daily_cap 次问题发现请求，默认取环境变量
+        ZHIHU_DISCOVERY_CAP，没有时 80 次（实名账号官方额度 100 次; 未实名 10 次, 部署时把它调到 8 左右）。
         其中 min(discovery_reserve, 上限的 1/4) 次（默认 20）只留给问题推荐（用户点"生成经验帖"时用）, 自动读回答用不到。
         仅调用 transport 的请求计数，包括请求失败。日期按 int((clock() + 8*3600) // 86400) 计算，
         计数线程安全。当日已达本地上限时按 rate_limited 处理，可用快照兜底。
@@ -167,6 +170,8 @@ _LIST_ITEM_TYPES = {
 }
 _DISCOVERY_ENDPOINTS = {"question_recommendations", "question_answers"}
 _ZHIHU_HOSTS = {"zhihu.com", "www.zhihu.com", "zhuanlan.zhihu.com"}
+_ZHIHU_PATH = re.compile(r"/(?:question/\d+(?:/answer/\d+)?|answer/\d+|zvideo/\d+|pin/\d+)")
+_ZHUANLAN_PATH = re.compile(r"/p/\d+")
 _SNAPSHOT_ERRORS = {"timeout", "network", "server", "rate_limited", "disabled"}
 _SNAPSHOT_LOCK = threading.Lock()
 
@@ -284,7 +289,7 @@ class ZhihuClient:
     def __init__(self, secret: str | None = None, base: str = "https://developer.zhihu.com",
                  timeout: float = 4.0, transport=None, clock=time.time,
                  cache_ttl: float = 600.0, snapshot_path: str | None = None,
-                 discovery_ttl: float = 86400.0, discovery_daily_cap: int = 80, discovery_reserve: int = 20):
+                 discovery_ttl: float = 86400.0, discovery_daily_cap: int | None = None, discovery_reserve: int = 20):
         self._secret = os.environ.get("ZHIHU_ACCESS_SECRET", "") if secret is None else secret
         self._base = base
         self._timeout = timeout
@@ -295,6 +300,11 @@ class ZhihuClient:
         self._cache_lock = threading.Lock()
         self._snapshot_path = snapshot_path
         self._discovery_ttl = discovery_ttl
+        if discovery_daily_cap is None:
+            try:
+                discovery_daily_cap = int(os.environ.get("ZHIHU_DISCOVERY_CAP") or 80)
+            except ValueError:
+                discovery_daily_cap = 80
         self._discovery_cap = discovery_daily_cap
         self._discovery_reserve = discovery_reserve
         self._discovery_calls = {}
@@ -329,7 +339,11 @@ class ZhihuClient:
             encoded = urllib.parse.urlencode(params)
         except ValueError:
             return IntelResult(False, endpoint, error="bad_request", query=query)
-        return self._lookup((endpoint, query, option), "GET", f"/api/v1/content/{endpoint}?{encoded}")
+        result = self._lookup((endpoint, query, option), "GET", f"/api/v1/content/{endpoint}?{encoded}")
+        if since is not None and result.ok:
+            # 缓存和快照的键是"近 N 天", 命中的可能是稍早取的结果: 按这次的起点再筛一遍
+            result.items = [it for it in result.items if not it.edited_at or it.edited_at >= since]
+        return result
 
     def hot_list(self, limit: int = 30) -> IntelResult:
         endpoint = "hot_list"
@@ -412,11 +426,13 @@ class ZhihuClient:
         except ValueError:
             return ""
         host = (url.hostname or "").lower()
+        path = (url.path or "").rstrip("/")
+        allowed = _ZHUANLAN_PATH if host == "zhuanlan.zhihu.com" else _ZHIHU_PATH
         if url.scheme not in ("http", "https") or host not in _ZHIHU_HOSTS or port not in (None, 80, 443) \
-                or url.username or url.password or not re.fullmatch(r"/[A-Za-z0-9/_\-]*", url.path or "/"):
+                or url.username or url.password or not allowed.fullmatch(path):
             return ""
         host = "zhuanlan.zhihu.com" if host == "zhuanlan.zhihu.com" else "www.zhihu.com"
-        return self._public_text(f"https://{host}{url.path or '/'}")
+        return self._public_text(f"https://{host}{path}")
 
     def _request(self, method, path, body, now, *, discovery=None):
         headers = {
@@ -613,6 +629,10 @@ class ZhihuClient:
                         return None
                     if isinstance(value, str):
                         setattr(item, name, self._public_text(value))
+                # 旧快照里的链接可能还带跟踪参数, 或者不是知乎的: 回放时一样规范化
+                item.url = self._canonical_url(item.url)
+                if item.question_url:
+                    item.question_url = self._question_url(item.question_url)
                 items.append(item)
         except (KeyError, TypeError, OverflowError):
             return None

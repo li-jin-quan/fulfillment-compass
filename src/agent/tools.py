@@ -346,10 +346,6 @@ def shortlist_channels(ctx, args) -> ToolOutcome:
     usable = _apply_community_to_channels(ctx, usable)
     ctx.blocked, ctx.hits_by = blocked, hits_by
     excl = sorted(set(p.get("exclude_modes") or []) | set(args.get("exclude_modes") or []))
-    md = args.get("max_days")
-    if isinstance(md, int) and not isinstance(md, bool) and md > 0:
-        # 记下模型给过的时效上限: 中途转本地收尾、重筛渠道时也要守住
-        ctx.max_days = min(ctx.max_days or md, md)
     pool, notes = channel_agent.eligible(p, exclude_modes=excl, max_days=args.get("max_days"), channels=usable)
     scored = channel_agent.score(p, pool, args.get("priority"), notes)
     if not scored:
@@ -358,6 +354,10 @@ def shortlist_channels(ctx, args) -> ToolOutcome:
                             "blocked_by_rules": [{"name": ch["id"], "code": b.id, "message": b.public_message}
                                                  for ch, h in blocked for b in [_blocking(h)] if b]},
                            "没有可走的渠道", alerts=["NO_CHANNEL"])
+    md = args.get("max_days")
+    if isinstance(md, int) and not isinstance(md, bool) and md > 0:
+        # 记下最近一次筛得出渠道的时效上限: 中途转本地收尾、重筛渠道时也要守住（筛不出的只是试探, 不记）
+        ctx.max_days = md
     cheapest = min(s["cost_usd"] for s in scored) or 1
     refs, cands = [], []
     by_id = {c["id"]: c for c in usable}
@@ -470,6 +470,24 @@ def _post(it, source: str) -> dict:
             "question_url": it.question_url}
 
 
+def _hot_posts(ctx, client, now) -> list:
+    """热榜里和外贸相关、又提到这票货目的地的话题, 当作一条来源进同一套共识规则（只收紧, 至少 2 个来源）。
+    用首页雷达的全站缓存（30 分钟）, 不额外耗热榜额度; 时间记成上热榜的时间。"""
+    from . import community
+    dest = ctx.profile.get("destination")
+    if dest not in DEST_ENUM:
+        return []
+    try:
+        rd = community.radar(client=client, now=now)
+    except Exception:
+        return []
+    at = rd.get("fetched_at") or now
+    return [{"title": h["title"], "body": h.get("summary") or "", "url": h["url"], "author": "", "authority": "",
+             "edited_at": int(at), "badge": f"热榜第 {h['rank']} 名", "source": "hot",
+             "question_url": h["url"] if "/question/" in h["url"] else ""}
+            for h in rd.get("hot") or [] if dest in (h.get("destinations") or [])]
+
+
 def _pick_question(items, profile) -> str:
     """从搜索结果里挑一个最对口的知乎问题, 去读它下面的回答（多位答主互相印证）。"""
     cat = profile.get("category") or ""
@@ -539,6 +557,7 @@ def community_intel(ctx, args, client=None) -> ToolOutcome:
                 d = _post(it, "answer")
                 d["title"] = q_title
                 sources.append(d)
+    sources += _hot_posts(ctx, client, now)
     if not sources:
         reason = {"disabled": "未配置知乎开放平台密钥", "timeout": "知乎接口超时", "rate_limited": "知乎接口限流",
                   "auth": "知乎密钥无效", "blocked": "查询被出站口拦截"}.get(next(iter(errors), ""), "知乎没有相关内容")
@@ -555,7 +574,8 @@ def community_intel(ctx, args, client=None) -> ToolOutcome:
             "pending": [{"id": x["id"], "label": x["label"], "why": x.get("why_pending", "")} for x in a["pending"]],
             "filtered": a["filtered"]}
     if replan:
-        view["channels_invalidated"] = "社区信号改变了渠道时效, 之前的渠道筛选和成本已作废, 请重新 shortlist_channels"
+        view["channels_invalidated"] = ("社区信号改变了渠道时效, 之前的渠道筛选和成本已作废, 请重新 shortlist_channels"
+                                        + (f"（之前给过时效上限, 重筛时沿用 max_days={ctx.max_days}）" if ctx.max_days else ""))
     label = (f"知乎 {len(ctx.community_posts)} 条帖子 · 过滤 {sum(a['filtered'].values())} 条 → "
              f"{len(a['adopted'])} 条社区共识生效" + (f"（{'、'.join(x['label'] for x in a['adopted'][:3])}）"
                                                     if a["adopted"] else "") +

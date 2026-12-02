@@ -152,8 +152,31 @@ def _quote(text: str, rx) -> str:
 
 
 def _canon(url: str) -> str:
-    """同一条内容从不同接口回来, 链接可能带不同的跟踪参数: 去掉查询参数和锚点再比。"""
-    return re.sub(r"[?#].*$", "", (url or "").strip()).rstrip("/")
+    """同一条内容从不同接口回来, 链接可能带不同的跟踪参数、走不同路径（/answer/1 和 /question/2/answer/1）:
+    去掉查询参数和锚点, 回答统一按回答 ID 比。"""
+    u = re.sub(r"[?#].*$", "", (url or "").strip()).rstrip("/")
+    m = re.search(r"zhihu\.com/(?:question/\d+/)?answer/(\d+)$", u)
+    return "answer:" + m.group(1) if m else u
+
+
+def _merge_same(posts) -> list:
+    """同一条内容的几份（搜索摘要 + 问题回答正文）合成一份再判断: 正文拼起来, 作者、时间等取有值的那份。"""
+    merged, order = {}, []
+    for i, p in enumerate(posts or []):
+        k = _canon(p.get("url")) or f"#{i}"
+        if k not in merged:
+            merged[k] = dict(p)
+            order.append(k)
+            continue
+        m = merged[k]
+        body = (p.get("body") or "").strip()
+        if body and body not in (m.get("body") or ""):
+            m["body"] = ((m.get("body") or "") + "\n" + body).strip()
+        for f in ("author", "badge", "authority", "title", "question_url"):
+            if not m.get(f) and p.get(f):
+                m[f] = p[f]
+        m["edited_at"] = max(m.get("edited_at") or 0, p.get("edited_at") or 0)
+    return [merged[k] for k in order]
 
 
 def _key(post: dict) -> str:
@@ -177,12 +200,7 @@ def effect_text(effect: dict) -> list:
 def analyze(posts, profile: dict, now: float) -> dict:
     filtered = {"injection": 0, "promo": 0, "stale": 0}
     kept = []
-    seen_urls = set()
-    for p in posts or []:
-        url = _canon(p.get("url"))
-        if url and url in seen_urls:
-            continue
-        seen_urls.add(url)
+    for p in _merge_same(posts):
         text = f"{p.get('title') or ''}\n{p.get('body') or ''}"
         if injection.detect(text):
             filtered["injection"] += 1
