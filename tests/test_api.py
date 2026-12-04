@@ -7,7 +7,7 @@ API 层自动化测试：直接从 HTTP 接口打, 不碰内部函数。
   - 决策落库 + 运行看板 + 审计日志
   - 文件上传 (csv/xlsx/txt/png)
 
-跑法: D:/dev-tools/PYTHON/python.exe tests/test_api.py
+跑法: python tests/test_api.py（或任一装好 fastapi/httpx 的 Python 3.10+）
 """
 import os
 import sys
