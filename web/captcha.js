@@ -7,9 +7,9 @@
     if(el) return el;
     el = document.createElement('div');
     el.id = 'puzzle';
-    el.style.cssText = 'margin:6px 0 16px;padding:16px;' +
-      'background:var(--panel,#161b22);border:1px solid var(--line,#30363d);border-radius:12px;' +
-      'box-shadow:inset 0 1px 0 rgba(255,255,255,.04);';
+    el.style.cssText = 'margin:6px 0 16px;padding:18px;' +
+      'background:linear-gradient(155deg,#f2fbff,#dff2fc);border:2px solid #a9cfe6;border-radius:22px;' +
+      'box-shadow:inset 0 1px 0 rgba(255,255,255,.6);';
     /* 优先放进账号密码下方的占位区; 没有就退回旧位置 */
     const slot = document.getElementById('puzzle-slot');
     if(slot) slot.appendChild(el);
@@ -21,26 +21,47 @@
     return el;
   }
 
+  /* 大号滑条样式只注入一次; 两处页面共用, 不依赖 index.html 的配色 */
+  function ensureStyle(){
+    if(document.getElementById('pz-style')) return;
+    const s = document.createElement('style');
+    s.id = 'pz-style';
+    s.textContent =
+      '#pz-range{-webkit-appearance:none;appearance:none;width:100%;height:58px;border-radius:29px;' +
+        'background:linear-gradient(180deg,#f4fcff,#d3edfa);border:2px solid #1a1096;cursor:grab;margin-top:14px;' +
+        'box-shadow:inset 0 2px 8px rgba(26,16,150,.14)}' +
+      '#pz-range::-webkit-slider-thumb{-webkit-appearance:none;width:50px;height:50px;border-radius:50%;' +
+        'background-color:#2a1ac8;' +
+        'background-image:url("data:image/svg+xml,%3Csvg xmlns=\'http://www.w3.org/2000/svg\' viewBox=\'0 0 24 24\' fill=\'none\' stroke=\'white\' stroke-width=\'3\' stroke-linecap=\'round\' stroke-linejoin=\'round\'%3E%3Cpath d=\'M5 12h14M13 6l6 6-6 6\'/%3E%3C/svg%3E");' +
+        'background-repeat:no-repeat;background-position:center;background-size:24px 24px;' +
+        'border:3px solid #fff;box-shadow:0 6px 16px rgba(26,16,150,.45);cursor:grab}' +
+      '#pz-range::-moz-range-thumb{width:50px;height:50px;border-radius:50%;' +
+        'background:linear-gradient(180deg,#3d2ae0,#1a1096);border:3px solid #fff;' +
+        'box-shadow:0 6px 16px rgba(26,16,150,.45);cursor:grab}' +
+      '#pz-range:disabled{opacity:.65;cursor:default}';
+    document.head.appendChild(s);
+  }
+
   function msg(text, color){
     const el = document.getElementById('pz-msg');
-    if(el){ el.textContent = text; el.style.color = color || 'var(--sub,#8b949e)'; }
+    if(el){ el.textContent = text; el.style.color = color || 'var(--onice-sub,#4a3fa8)'; }
   }
 
   function render(el, c){
+    ensureStyle();
     el.innerHTML =
-      '<div style="font-size:13px;color:var(--sub,#8b949e);margin-bottom:10px">' +
-        '拖动方块补上缺口, 拖到位置松手</div>' +
-      '<div style="position:relative;width:' + c.w + 'px;height:170px;overflow:hidden;' +
-        'border:1px solid var(--line,#30363d);border-radius:10px;background:#16223c">' +
+      '<div style="font-size:13px;color:var(--onice-sub,#4a3fa8);margin-bottom:10px;font-weight:700">' +
+        '拖动下面的大滑块, 让方块补上缺口</div>' +
+      '<div style="position:relative;width:' + c.w + 'px;height:210px;overflow:hidden;' +
+        'border:2px solid #1a1096;border-radius:18px;background:#16223c">' +
         '<img src="' + c.bg + '" alt="拼图背景" style="position:absolute;left:0;top:0;width:100%;height:100%">' +
         '<img id="pz-piece" src="' + c.piece + '" alt="拼图块" style="position:absolute;left:0;top:' +
           c.y + 'px;width:' + c.piece_w + 'px;height:52px;pointer-events:none;' +
           'filter:drop-shadow(0 2px 6px rgba(0,0,0,.6))">' +
       '</div>' +
-      '<input id="pz-range" type="range" min="0" max="' + (c.w - c.piece_w) +
-        '" value="0" style="width:100%;margin-top:12px;cursor:grab;accent-color:#5ea0ff">' +
-      '<div id="pz-msg" style="font-size:12.5px;margin-top:6px;color:var(--sub,#8b949e)">' +
-        '拖到缺口松手</div>';
+      '<input id="pz-range" type="range" min="0" max="' + (c.w - c.piece_w) + '" value="0">' +
+      '<div id="pz-msg" style="font-size:12.5px;margin-top:10px;color:var(--onice-sub,#4a3fa8);font-weight:600">' +
+        '拖到缺口位置, 松手即验证</div>';
     const range = document.getElementById('pz-range');
     range.addEventListener('input', function(){
       document.getElementById('pz-piece').style.left = range.value + 'px';
@@ -62,14 +83,14 @@
       if(r.ok && c.voucher){
         state.voucher = c.voucher;
         document.getElementById('pz-range').disabled = true;
-        msg('解锁成功, 可以登录了', '#7ee2a8');
+        msg('解锁成功, 可以登录了', '#128050');
         window.dispatchEvent(new Event('captcha-solved'));
       } else {
-        msg(c.detail || '没对上, 换一张', '#f87171');
+        msg(c.detail || '没对上, 换一张', '#c22148');
         setTimeout(init, 900);
       }
     } catch(e){
-      msg('服务没连上, 先启动后端', '#f87171');
+      msg('服务没连上, 先启动后端', '#c22148');
     }
     state.busy = false;
   }
