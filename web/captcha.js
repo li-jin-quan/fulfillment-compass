@@ -36,7 +36,7 @@
         'background-repeat:no-repeat;background-position:center;background-size:24px 24px;' +
         'border:3px solid #fff;box-shadow:0 6px 16px rgba(26,16,150,.45);cursor:grab}' +
       '#pz-range::-moz-range-thumb{width:50px;height:50px;border-radius:50%;' +
-        'background:linear-gradient(180deg,#3d2ae0,#1a1096);border:3px solid #fff;' +
+        'background:linear-gradient(180deg,#2c2178,#191048);border:3px solid #fff;' +
         'box-shadow:0 6px 16px rgba(26,16,150,.45);cursor:grab}' +
       '#pz-range:disabled{opacity:.65;cursor:default}';
     document.head.appendChild(s);
