@@ -236,9 +236,19 @@
   @media (prefers-reduced-motion: reduce) { .zhida .sk { animation:none; } }
   details.more summary, details.rmore summary { cursor:pointer; color:var(--sub); font-size:12.5px; margin-top:6px; }
   /* 登录门 */
+  /* 登录门：整页浅色 + 毛玻璃登录框（Nullix 反馈 12-04） */
+  body.gated { background:linear-gradient(155deg,#f2f8fe 0%,#e4effc 42%,#d3e4fa 100%); color:#1a1096; }
+  body.gated::before { background-image:linear-gradient(rgba(26,16,90,.05) 1px, transparent 1px), linear-gradient(90deg, rgba(26,16,90,.05) 1px, transparent 1px); }
+  body.gated::after { content:''; position:fixed; inset:0; z-index:0; pointer-events:none;
+    background:radial-gradient(620px 420px at 86% 6%, rgba(198,241,53,.20), transparent 65%),
+               radial-gradient(720px 520px at 6% 92%, rgba(96,165,250,.22), transparent 65%); }
+  body.gated .nav { background:rgba(255,255,255,.62); border-bottom:1px solid rgba(26,16,90,.10); }
+  body.gated .brand { color:#1a1096; }
+  body.gated .pill.always { background:rgba(26,16,90,.08); border-color:rgba(26,16,90,.20); color:#1a1096; }
   #gate { position:relative; z-index:10; display:block; max-width:540px; margin:58px auto; padding:38px 40px 34px;
-          background:linear-gradient(155deg,#f4fcff,#dff2fc); border:3px solid #fff;
-          border-radius:30px; box-shadow:0 40px 100px rgba(3,1,50,.55), 0 0 0 1px rgba(198,241,53,.35); color:var(--navy); }
+          background:rgba(255,255,255,.55); border:1.5px solid rgba(255,255,255,.85);
+          border-radius:30px; box-shadow:0 30px 80px rgba(26,16,90,.16);
+          -webkit-backdrop-filter:blur(22px) saturate(1.5); backdrop-filter:blur(22px) saturate(1.5); color:var(--navy); }
   .gate-mark { width:48px; height:48px; color:var(--navy); margin-bottom:18px; }
   .login-brand { font-size:30px; font-weight:800; letter-spacing:.4px; margin-bottom:6px; }
   .login-brand span { color:var(--navy); }
