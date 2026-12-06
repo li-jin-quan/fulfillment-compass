@@ -274,6 +274,10 @@ else:
         def stats_page():
             return FileResponse(os.path.join(ROOT_WEB, "stats.html"))
 
+        @app.get("/favicon.ico", include_in_schema=False)
+        def favicon():
+            return FileResponse(os.path.join(ROOT_WEB, "favicon.ico"), media_type="image/vnd.microsoft.icon")
+
         @app.get("/captcha.js")
         def captcha_js():
             return FileResponse(os.path.join(ROOT_WEB, "captcha.js"), media_type="application/javascript")
