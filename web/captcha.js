@@ -27,9 +27,11 @@
     const s = document.createElement('style');
     s.id = 'pz-style';
     s.textContent =
-      '#pz-range{-webkit-appearance:none;appearance:none;width:100%;height:58px;border-radius:29px;' +
-        'background:linear-gradient(180deg,#f4fcff,#d3edfa);border:2px solid #1a1096;cursor:grab;margin-top:14px;' +
+      '#puzzle #pz-range{-webkit-appearance:none;appearance:none;display:block;box-sizing:border-box;' +
+        'width:100%;height:58px;padding:0;margin:14px 0 0;border-radius:29px;' +
+        'background:linear-gradient(180deg,#f4fcff,#d3edfa);border:2px solid #1a1096;cursor:grab;' +
         'box-shadow:inset 0 2px 8px rgba(26,16,150,.14)}' +
+      '#puzzle #pz-range:focus-visible{outline:2px solid #2a1ac8;outline-offset:3px}' +
       '#pz-range::-webkit-slider-thumb{-webkit-appearance:none;width:50px;height:50px;border-radius:50%;' +
         'background-color:#2a1ac8;' +
         'background-image:url("data:image/svg+xml,%3Csvg xmlns=\'http://www.w3.org/2000/svg\' viewBox=\'0 0 24 24\' fill=\'none\' stroke=\'white\' stroke-width=\'3\' stroke-linecap=\'round\' stroke-linejoin=\'round\'%3E%3Cpath d=\'M5 12h14M13 6l6 6-6 6\'/%3E%3C/svg%3E");' +
@@ -49,22 +51,26 @@
 
   function render(el, c){
     ensureStyle();
+    // 百分比 margin-top 也按画板宽度计算，纵向坐标与背景图等比缩放。
+    const pieceTop = c.y / c.w * 100;
+    const pieceWidth = c.piece_w / c.w * 100;
     el.innerHTML =
       '<div style="font-size:13px;color:var(--onice-sub,#4a3fa8);margin-bottom:10px;font-weight:700">' +
         '拖动下面的大滑块, 让方块补上缺口</div>' +
-      '<div style="position:relative;width:' + c.w + 'px;height:210px;overflow:hidden;' +
+      '<div style="position:relative;box-sizing:border-box;width:100%;overflow:hidden;' +
         'border:2px solid #1a1096;border-radius:18px;background:#16223c">' +
-        '<img src="' + c.bg + '" alt="拼图背景" style="position:absolute;left:0;top:0;width:100%;height:100%">' +
-        '<img id="pz-piece" src="' + c.piece + '" alt="拼图块" style="position:absolute;left:0;top:' +
-          c.y + 'px;width:' + c.piece_w + 'px;height:52px;pointer-events:none;' +
+        '<img src="' + c.bg + '" alt="拼图背景" style="display:block;width:100%;height:auto">' +
+        '<img id="pz-piece" src="' + c.piece + '" alt="拼图块" style="position:absolute;left:0;top:0;margin-top:' +
+          pieceTop + '%;width:' + pieceWidth + '%;height:auto;pointer-events:none;' +
           'filter:drop-shadow(0 2px 6px rgba(0,0,0,.6))">' +
       '</div>' +
       '<input id="pz-range" type="range" min="0" max="' + (c.w - c.piece_w) + '" value="0">' +
       '<div id="pz-msg" style="font-size:12.5px;margin-top:10px;color:var(--onice-sub,#4a3fa8);font-weight:600">' +
         '拖到缺口位置, 松手即验证</div>';
     const range = document.getElementById('pz-range');
+    const piece = document.getElementById('pz-piece');
     range.addEventListener('input', function(){
-      document.getElementById('pz-piece').style.left = range.value + 'px';
+      piece.style.left = (range.valueAsNumber / c.w * 100) + '%';
     });
     range.addEventListener('change', verify);
   }
